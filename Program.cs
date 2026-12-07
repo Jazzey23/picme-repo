@@ -229,7 +229,7 @@ app.Use(async (context, next) =>
         headers["Referrer-Policy"] = "same-origin";
         headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()";
         headers["Content-Security-Policy"] =
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; connect-src 'self' ws: wss: data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://i.imgur.com; font-src 'self'; media-src 'self' blob:; connect-src 'self' ws: wss: data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
         return Task.CompletedTask;
     });
     await next();

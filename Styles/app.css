@@ -29,7 +29,31 @@
   }
 }
 
-/* Blazor error UI minimal reset */
+/* Blazor error UI fixed banner */
 #blazor-error-ui {
   display: none;
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 1000;
+  background: #fef2f2;
+  color: #991b1b;
+  border-top: 1px solid #fecaca;
+  padding: 0.75rem 2.5rem 0.75rem 1.25rem;
+  font-size: 0.875rem;
+  box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.08);
+}
+
+#blazor-error-ui .reload {
+  text-decoration: underline;
+  font-weight: 500;
+  margin-left: 0.5rem;
+}
+
+#blazor-error-ui .dismiss {
+  position: absolute;
+  right: 1rem;
+  top: 0.75rem;
+  cursor: pointer;
 }
