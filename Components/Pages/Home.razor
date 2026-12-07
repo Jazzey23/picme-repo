@@ -1,0 +1,182 @@
+﻿@page "/"
+@inject NavigationManager Navigation
+
+<PageTitle>Picme — Privacy-First Group Photo Workspace</PageTitle>
+
+<div class="relative min-h-screen bg-[#F8FAFD] overflow-x-hidden">
+    <AmbientGradientShapes Variant="home" />
+
+    <header class="sticky top-0 z-30 h-16 bg-[#F8FAFD]/90 backdrop-blur border-b border-[#E0E3E7]">
+        <div class="max-w-6xl mx-auto px-6 h-full flex items-center justify-between gap-4">
+            <a href="/" class="inline-flex items-center">
+                <PicmeLogo Size="28" />
+            </a>
+
+            <AuthorizeView>
+                <Authorized>
+                    <div class="flex items-center gap-3">
+                        <a href="/albums"
+                           class="bg-[#1A73E8] hover:bg-[#1557B0] text-white rounded-full px-5 py-2.5 text-sm font-medium transition">
+                            My Albums
+                        </a>
+                    </div>
+                </Authorized>
+                <NotAuthorized>
+                    <div class="flex items-center gap-3">
+                        <a href="/account/login"
+                           class="px-3.5 py-2 rounded-full text-sm font-medium text-[#1A73E8] hover:bg-[#E8F0FE] transition">
+                            Sign In
+                        </a>
+                        <a href="/account/register"
+                           class="bg-[#1A73E8] hover:bg-[#1557B0] text-white rounded-full px-5 py-2.5 text-sm font-medium transition">
+                            Create Account
+                        </a>
+                    </div>
+                </NotAuthorized>
+            </AuthorizeView>
+        </div>
+    </header>
+
+    <main class="relative z-10 max-w-6xl mx-auto px-6 py-12 lg:py-14 flex flex-col gap-12">
+        <section class="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
+            <div class="flex flex-col gap-5 items-start">
+                <span class="bg-[#E8F0FE] text-[#1A73E8] rounded-full px-3.5 py-1.5 text-xs font-medium">
+                    Privacy-First Group Photo Workspace
+                </span>
+
+                <h1 class="text-[36px] leading-[44px] font-semibold text-[#1F1F1F]">
+                    Every group trip photo, sorted by your face in seconds.
+                </h1>
+
+                <p class="text-[15px] leading-[22px] text-[#5F6368] max-w-[540px]">
+                    Create a shared outing album, let friends drop full-resolution photos with zero sign-up, and find every shot you're in with a single private selfie scan.
+                </p>
+
+                <div class="flex flex-col gap-2 items-start">
+                    <AuthorizeView>
+                        <Authorized>
+                            <a href="/albums"
+                               class="bg-[#1A73E8] hover:bg-[#1557B0] text-white rounded-full px-5 py-3 text-sm font-medium transition">
+                                Open Album Hub
+                            </a>
+                        </Authorized>
+                        <NotAuthorized>
+                            <a href="/account/login?returnUrl=%2Falbums"
+                               class="bg-[#1A73E8] hover:bg-[#1557B0] text-white rounded-full px-5 py-3 text-sm font-medium transition">
+                                Sign In to Create an Album
+                            </a>
+                        </NotAuthorized>
+                    </AuthorizeView>
+                    <p class="text-xs font-medium text-[#5F6368]">
+                        Only registered hosts can create albums • Guests join free via link
+                    </p>
+                </div>
+
+                <div class="w-full bg-white border border-[#E0E3E7] rounded-xl p-[18px] shadow-float flex flex-col gap-3">
+                    <span class="text-sm font-medium text-[#1F1F1F]">Have an invite link?</span>
+                    <form action="/join" method="get" class="flex flex-col sm:flex-row gap-2.5 w-full">
+                        <input name="invite"
+                               type="text"
+                               placeholder="Paste invite link (/album/el-nido-2026?t=...)"
+                               class="flex-1 bg-[#EDF2FA] rounded-full px-4 py-2.5 text-[13px] text-[#1F1F1F] placeholder:text-[#5F6368] focus:outline-none focus:ring-2 focus:ring-[#1A73E8]" />
+                        <button type="submit"
+                                class="bg-white border border-[#E0E3E7] hover:bg-[#F8FAFD] rounded-full px-5 py-2.5 text-sm font-medium text-[#1A73E8] transition shrink-0">
+                            Open Album
+                        </button>
+                    </form>
+                    @if (!string.IsNullOrEmpty(JoinError))
+                    {
+                        <p class="text-xs font-medium text-[#D93025]">
+                            Please paste a complete Picme invite URL containing /album/slug?t=...
+                        </p>
+                    }
+                </div>
+            </div>
+
+            <div class="bg-white border border-[#E0E3E7] rounded-2xl p-[18px] shadow-modal flex flex-col gap-3.5">
+                <div class="flex items-center justify-between gap-2.5">
+                    <span class="text-base font-semibold text-[#1F1F1F] truncate">El Nido Barkada Trip 2026</span>
+                    <span class="bg-[#1A73E8] text-white rounded-full px-3.5 py-1.5 text-xs font-medium flex items-center gap-1.5 shrink-0">
+                        <img src="/img/figma/fe550.svg" alt="" width="14" height="14" />
+                        <span>Find My Photos — 14 matches</span>
+                    </span>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2.5">
+                    <div class="h-[132px] rounded-[10px] border-2 border-[#1A73E8] relative overflow-hidden"
+                         style="background-image: linear-gradient(129deg, rgb(84,188,238) 0%, rgb(36,173,192) 41%, rgb(245,214,158) 74%);">
+                        <span class="absolute top-1.5 left-1.5 bg-[#1A73E8] text-white text-xs font-medium px-2 py-0.5 rounded-full">You</span>
+                        <span class="absolute bottom-2 left-1.5 bg-black/45 text-white text-xs font-medium px-2 py-0.5 rounded-full">Nacpan Beach</span>
+                    </div>
+                    <div class="h-[132px] rounded-[10px] relative overflow-hidden"
+                         style="background-image: linear-gradient(128deg, rgb(62,197,230) 0%, rgb(33,143,168) 41%, rgb(215,236,230) 74%);">
+                        <span class="absolute bottom-2 left-2 bg-black/45 text-white text-xs font-medium px-2 py-0.5 rounded-full">Big Lagoon</span>
+                    </div>
+                    <div class="h-[132px] rounded-[10px] border-2 border-[#1A73E8] relative overflow-hidden"
+                         style="background-image: linear-gradient(129deg, rgb(61,176,109) 0%, rgb(117,207,158) 41%, rgb(139,208,245) 74%);">
+                        <span class="absolute top-1.5 left-1.5 bg-[#1A73E8] text-white text-xs font-medium px-2 py-0.5 rounded-full">You</span>
+                        <span class="absolute bottom-2 left-1.5 bg-black/45 text-white text-xs font-medium px-2 py-0.5 rounded-full">Mt. Taraw Hike</span>
+                    </div>
+                    <div class="h-[132px] rounded-[10px] border-2 border-[#1A73E8] relative overflow-hidden"
+                         style="background-image: linear-gradient(129deg, rgb(250,173,62) 0%, rgb(227,107,44) 41%, rgb(143,41,26) 74%);">
+                        <span class="absolute top-1.5 left-1.5 bg-[#1A73E8] text-white text-xs font-medium px-2 py-0.5 rounded-full">You</span>
+                        <span class="absolute bottom-2 left-1.5 bg-black/45 text-white text-xs font-medium px-2 py-0.5 rounded-full">Sunset Dinner</span>
+                    </div>
+                    <div class="h-[132px] rounded-[10px] relative overflow-hidden"
+                         style="background-image: linear-gradient(128deg, rgb(75,179,242) 0%, rgb(28,133,201) 41%, rgb(252,227,166) 74%);">
+                        <span class="absolute bottom-2 left-2 bg-black/45 text-white text-xs font-medium px-2 py-0.5 rounded-full">Island Hopping</span>
+                    </div>
+                    <div class="h-[132px] rounded-[10px] border-2 border-[#1A73E8] relative overflow-hidden"
+                         style="background-image: linear-gradient(129deg, rgb(69,90,138) 0%, rgb(242,153,74) 41%, rgb(242,201,76) 74%);">
+                        <span class="absolute top-1.5 left-1.5 bg-[#1A73E8] text-white text-xs font-medium px-2 py-0.5 rounded-full">You</span>
+                        <span class="absolute bottom-2 left-1.5 bg-black/45 text-white text-xs font-medium px-2 py-0.5 rounded-full">Campfire Night</span>
+                    </div>
+                </div>
+
+                <div class="bg-[#E6F4EA] rounded-[10px] px-3.5 py-2.5 flex items-center gap-2">
+                    <img src="/img/figma/76cad.svg" alt="" width="16" height="16" class="shrink-0" />
+                    <span class="text-xs font-medium text-[#1E8E3E]">
+                        Selfie deleted immediately after scan • Processed statelessly in RAM
+                    </span>
+                </div>
+            </div>
+        </section>
+
+        <section class="grid grid-cols-1 md:grid-cols-3 gap-5">
+            <div class="bg-white border border-[#E0E3E7] rounded-xl p-[22px] shadow-float flex flex-col gap-2.5 items-start">
+                <div class="bg-[#EDF2FA] p-2.5 rounded-[10px]">
+                    <img src="/img/figma/511cf.svg" alt="" width="22" height="22" />
+                </div>
+                <h2 class="text-base font-semibold text-[#1F1F1F]">Zero-Friction Guest Uploads</h2>
+                <p class="text-[13px] leading-[18px] text-[#5F6368]">
+                    Friends join via invite URL and upload straight into the album using the creator's Picme storage.
+                </p>
+            </div>
+
+            <div class="bg-white border border-[#E0E3E7] rounded-xl p-[22px] shadow-float flex flex-col gap-2.5 items-start">
+                <div class="bg-[#EDF2FA] p-2.5 rounded-[10px]">
+                    <img src="/img/figma/2f818.svg" alt="" width="22" height="22" />
+                </div>
+                <h2 class="text-base font-semibold text-[#1F1F1F]">Fair Account Storage Quotas</h2>
+                <p class="text-[13px] leading-[18px] text-[#5F6368]">
+                    Logged-in contributors upload using their own 2.0 GB Picme storage allocation instead of draining the host's space.
+                </p>
+            </div>
+
+            <div class="bg-white border border-[#E0E3E7] rounded-xl p-[22px] shadow-float flex flex-col gap-2.5 items-start">
+                <div class="bg-[#EDF2FA] p-2.5 rounded-[10px]">
+                    <img src="/img/figma/1c8db.svg" alt="" width="22" height="22" />
+                </div>
+                <h2 class="text-base font-semibold text-[#1F1F1F]">On-Device Selfie Matching</h2>
+                <p class="text-[13px] leading-[18px] text-[#5F6368]">
+                    Stateless face matching filters your photos in RAM and exports a single full-resolution ZIP.
+                </p>
+            </div>
+        </section>
+    </main>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "joinError")]
+    public string? JoinError { get; set; }
+}

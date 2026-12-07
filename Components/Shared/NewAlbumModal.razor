@@ -1,0 +1,110 @@
+@if (IsOpen)
+{
+    <div class="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4" @onclick="Cancel">
+        <div class="bg-white rounded-2xl shadow-modal p-6 w-full max-w-[440px] flex flex-col gap-[18px]" @onclick:stopPropagation="true">
+            <div class="flex items-center gap-2">
+                <h2 class="flex-1 text-[20px] leading-[28px] font-medium text-[#1F1F1F]">Create a Shared Outing Album</h2>
+                <button type="button" @onclick="Cancel" class="p-1 rounded-full hover:bg-[#EDF2FA] transition" aria-label="Close">
+                    <img src="/img/figma/98c2a.svg" alt="" width="18" height="18" />
+                </button>
+            </div>
+
+            <div class="flex flex-col gap-1.5">
+                <label class="text-xs font-medium text-[#5F6368]" for="new-album-title">Outing Title</label>
+                <input id="new-album-title"
+                       type="text"
+                       @bind="_title"
+                       @bind:event="oninput"
+                       placeholder="e.g. Siargao Surf Weekend"
+                       class="w-full bg-[#F8FAFD] border border-[#E0E3E7] focus:border-[#1A73E8] focus:outline-none rounded-[10px] px-3.5 py-2.5 text-[13px] text-[#1F1F1F]" />
+            </div>
+
+            <div class="flex flex-col gap-1.5">
+                <label class="text-xs font-medium text-[#5F6368]" for="new-album-pin">Optional 4-Digit Access PIN</label>
+                <input id="new-album-pin"
+                       type="text"
+                       inputmode="numeric"
+                       maxlength="4"
+                       @bind="_pin"
+                       @bind:event="oninput"
+                       placeholder="4820 (Optional)"
+                       class="w-full bg-[#F8FAFD] border border-[#E0E3E7] focus:border-[#1A73E8] focus:outline-none rounded-[10px] px-3.5 py-2.5 text-[13px] text-[#1F1F1F]" />
+            </div>
+
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <p class="text-xs font-medium text-[#D93025]">@_error</p>
+            }
+
+            <div class="flex items-center justify-end gap-2.5 pt-1">
+                <button type="button"
+                        @onclick="Cancel"
+                        class="bg-white border border-[#E0E3E7] hover:bg-[#F8FAFD] rounded-full px-[18px] py-2.5 text-sm font-medium text-[#5F6368] transition">
+                    Cancel
+                </button>
+                <button type="button"
+                        disabled="@_submitting"
+                        @onclick="SubmitAsync"
+                        class="bg-[#1A73E8] hover:bg-[#1557B0] disabled:opacity-60 text-white rounded-full px-5 py-2.5 text-sm font-medium transition">
+                    @(_submitting ? "Creating..." : "Create & Get Invite Link")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public Func<string, string?, Task<(bool Ok, string? Error)>>? OnCreate { get; set; }
+
+    private string _title = string.Empty;
+    private string _pin = string.Empty;
+    private string? _error;
+    private bool _submitting;
+
+    private async Task Cancel()
+    {
+        if (_submitting) return;
+        _error = null;
+        _title = string.Empty;
+        _pin = string.Empty;
+        await OnClose.InvokeAsync();
+    }
+
+    private async Task SubmitAsync()
+    {
+        _error = null;
+        if (string.IsNullOrWhiteSpace(_title))
+        {
+            _error = "Please enter an outing title.";
+            return;
+        }
+        var trimmedPin = _pin.Trim();
+        if (!string.IsNullOrEmpty(trimmedPin) && (trimmedPin.Length != 4 || !trimmedPin.All(char.IsDigit)))
+        {
+            _error = "PIN must be exactly 4 digits, or leave blank.";
+            return;
+        }
+
+        if (OnCreate is null) return;
+        _submitting = true;
+        try
+        {
+            var (ok, err) = await OnCreate(_title.Trim(), string.IsNullOrEmpty(trimmedPin) ? null : trimmedPin);
+            if (!ok)
+            {
+                _error = err ?? "Failed to create album.";
+            }
+            else
+            {
+                _title = string.Empty;
+                _pin = string.Empty;
+            }
+        }
+        finally
+        {
+            _submitting = false;
+        }
+    }
+}

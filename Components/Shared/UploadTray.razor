@@ -1,0 +1,85 @@
+@if (Items.Count > 0)
+{
+    <div class="fixed bottom-4 right-4 z-40 w-84 max-w-[calc(100vw-2rem)] bg-white border border-[#E0E3E7] rounded-xl shadow-modal overflow-hidden">
+        <div class="bg-[#1F1F1F] text-white pl-4 pr-3.5 py-3 flex items-center gap-2">
+            <span class="flex-1 text-sm font-medium truncate">@HeaderText</span>
+            <button type="button"
+                    @onclick="ToggleMinimize"
+                    class="text-sm font-medium text-white/80 hover:text-white px-1.5"
+                    aria-label="Minimize upload tray">
+                @(_minimized ? "+" : "—")
+            </button>
+            <button type="button"
+                    @onclick="OnClose"
+                    class="p-1 rounded hover:bg-white/10"
+                    aria-label="Close upload tray">
+                <img src="/img/figma/4ba2c.svg" alt="" width="14" height="14" />
+            </button>
+        </div>
+
+        @if (!_minimized)
+        {
+            <div class="max-h-64 overflow-y-auto divide-y divide-[#E0E3E7]">
+                @foreach (var item in Items)
+                {
+                    <div @key="item.Id" class="bg-white px-3.5 py-2.5 flex items-center gap-2.5">
+                        <div class="size-7 rounded-md shrink-0 bg-gradient-to-br from-[#54BCEE] to-[#F5D69E]"></div>
+                        <div class="flex-1 min-w-0">
+                            <p class="text-[13px] text-[#1F1F1F] truncate">@item.FileName</p>
+                            @if (!string.IsNullOrEmpty(item.Message))
+                            {
+                                <p class="text-[11px] font-medium text-[#D93025] truncate">@item.Message</p>
+                            }
+                        </div>
+                        @if (item.Status == "done")
+                        {
+                            <img src="/img/figma/91a70.svg" alt="Uploaded" width="16" height="16" class="shrink-0" />
+                        }
+                        else if (item.Status is "error" or "quota")
+                        {
+                            <span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-red-50 text-[#D93025] shrink-0">
+                                @(item.Status == "quota" ? "Quota Full" : "Failed")
+                            </span>
+                        }
+                        else
+                        {
+                            <img src="/img/figma/7c565.svg" alt="Uploading" width="16" height="16" class="shrink-0 animate-spin" />
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </div>
+}
+
+@code {
+    public sealed class UploadItemState
+    {
+        public string Id { get; set; } = string.Empty;
+        public string FileName { get; set; } = string.Empty;
+        public long FileSize { get; set; }
+        public string Status { get; set; } = "queued";
+        public string Message { get; set; } = string.Empty;
+    }
+
+    [Parameter] public List<UploadItemState> Items { get; set; } = new();
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private bool _minimized;
+
+    private string HeaderText
+    {
+        get
+        {
+            var done = Items.Count(i => i.Status == "done");
+            var failed = Items.Count(i => i.Status is "error" or "quota");
+            if (done + failed == Items.Count)
+                return failed > 0
+                    ? $"Uploaded {done} of {Items.Count} ({failed} failed)"
+                    : $"Uploaded {done} {(done == 1 ? "item" : "items")}";
+            return $"Uploading {done} of {Items.Count} items";
+        }
+    }
+
+    private void ToggleMinimize() => _minimized = !_minimized;
+}

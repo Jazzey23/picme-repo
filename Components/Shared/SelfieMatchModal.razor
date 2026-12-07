@@ -1,0 +1,263 @@
+@inject IJSRuntime JS
+
+@if (IsOpen)
+{
+    <div class="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4" @onclick="CloseAsync">
+        <div class="bg-white rounded-2xl shadow-modal p-6 w-full max-w-[480px] flex flex-col gap-4" @onclick:stopPropagation="true">
+            <div class="flex items-center gap-2">
+                <h2 class="flex-1 text-[20px] leading-[28px] font-medium text-[#1F1F1F]">Find Photos of You</h2>
+                <button type="button"
+                        @onclick="CloseAsync"
+                        class="p-1 rounded-full hover:bg-[#EDF2FA] transition"
+                        aria-label="Close">
+                    <img src="/img/figma/b414e.svg" alt="" width="16" height="16" />
+                </button>
+            </div>
+
+            <div class="bg-[#E8F0FE] rounded-xl px-3.5 py-2.5 flex items-center gap-2.5">
+                <img src="/img/figma/4b9ff.svg" alt="" width="18" height="18" class="shrink-0" />
+                <p class="text-xs font-medium text-[#1A73E8] leading-4">
+                    Privacy-First Scan: Your selfie is analyzed in memory and immediately deleted. It is never saved.
+                </p>
+            </div>
+
+            <div class="bg-[#EDF2FA] p-1 rounded-full flex gap-1">
+                <button type="button"
+                        @onclick="SwitchToWebcamAsync"
+                        class="@WebcamTabClass">
+                    Use Webcam
+                </button>
+                <button type="button"
+                        @onclick="SwitchToUploadAsync"
+                        class="@UploadTabClass">
+                    Upload Selfie
+                </button>
+            </div>
+
+            @if (_activeTab == "webcam")
+            {
+                <div class="bg-[#181B20] h-[240px] rounded-xl relative overflow-hidden flex items-center justify-center">
+                    @if (!string.IsNullOrEmpty(_capturedDataUrl))
+                    {
+                        <img src="@_capturedDataUrl" alt="Captured selfie" class="w-full h-full object-cover" />
+                        <button type="button"
+                                @onclick="RetakeAsync"
+                                class="absolute bottom-3 left-1/2 -translate-x-1/2 bg-black/65 border border-white/35 text-white rounded-full px-4 py-1.5 text-xs font-medium hover:bg-black/80 transition">
+                            Retake
+                        </button>
+                    }
+                    else
+                    {
+                        <video @ref="_videoRef" autoplay playsinline muted class="w-full h-full object-cover scale-x-[-1]"></video>
+                        <div class="pointer-events-none absolute inset-0 flex items-center justify-center pb-5">
+                            <div class="w-[136px] h-[168px] rounded-[999px] border-2 border-dashed border-white/60"></div>
+                        </div>
+                        <button type="button"
+                                @onclick="CaptureAsync"
+                                class="absolute bottom-3 left-1/2 -translate-x-1/2 bg-black/65 border border-white/35 text-white rounded-full pl-3.5 pr-4 py-1.5 flex items-center gap-1.5 text-xs font-medium hover:bg-black/80 transition">
+                            <img src="/img/figma/f7450.svg" alt="" width="15" height="15" />
+                            <span>Capture Selfie</span>
+                        </button>
+                    }
+                </div>
+            }
+            else
+            {
+                <label class="bg-[#F8FAFD] border-[1.5px] border-dashed border-[#1A73E8] rounded-xl h-[240px] flex flex-col items-center justify-center gap-2.5 px-6 text-center cursor-pointer hover:bg-[#E8F0FE]/30 transition relative">
+                    <img src="/img/figma/1265b.svg" alt="" width="36" height="36" />
+                    <span class="text-sm font-medium text-[#1F1F1F]">
+                        @(!string.IsNullOrEmpty(_selectedFileName) ? _selectedFileName : "Drag & drop a clear selfie here, or click to browse")
+                    </span>
+                    <span class="text-xs font-medium text-[#5F6368]">
+                        Supports JPG, PNG, WebP, ARW (other image formats auto-converted to JPEG) • Front-facing works best
+                    </span>
+                    <input @ref="_fileInputRef"
+                           type="file"
+                           accept="image/*,.arw"
+                           @onchange="OnFileSelectedAsync"
+                           class="absolute inset-0 opacity-0 cursor-pointer" />
+                </label>
+            }
+
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <p class="text-xs font-medium text-[#D93025]">@_error</p>
+            }
+
+            <p class="text-xs font-medium text-[#5F6368]">
+                Tip: Remove sunglasses and face the light for the best match.
+            </p>
+
+            <button type="button"
+                    disabled="@_scanning"
+                    @onclick="ScanAsync"
+                    class="w-full bg-[#1A73E8] hover:bg-[#1557B0] disabled:opacity-60 text-white rounded-full py-3 px-5 text-sm font-medium transition">
+                @(_scanning ? "Scanning faces in RAM..." : $"Scan {PhotoCount} Photos")
+            </button>
+        </div>
+    </div>
+}
+
+@code {
+    public sealed record SelfieMatchResult(Guid PhotoId, float Score);
+    private sealed record CameraInitResult(bool Ok, string? Error);
+    private sealed record MatchResponseDto(bool Ok, int Status, string? Error, List<MatchItemDto>? Matches);
+    private sealed record MatchItemDto(Guid PhotoId, float Score);
+
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public Guid AlbumId { get; set; }
+    [Parameter] public string Token { get; set; } = string.Empty;
+    [Parameter] public string? UnlockProof { get; set; }
+    [Parameter] public int PhotoCount { get; set; }
+    [Parameter] public IJSObjectReference? InteropModule { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<List<SelfieMatchResult>> OnMatchCompleted { get; set; }
+
+    private string _activeTab = "webcam";
+    private ElementReference _videoRef;
+    private ElementReference _fileInputRef;
+    private string? _capturedDataUrl;
+    private string? _selectedFileName;
+    private string? _error;
+    private bool _scanning;
+    private bool _cameraStarted;
+
+    private string WebcamTabClass => _activeTab == "webcam"
+        ? "flex-1 py-2 rounded-full bg-white shadow-float text-sm font-medium text-[#1F1F1F] transition"
+        : "flex-1 py-2 rounded-full text-sm font-medium text-[#5F6368] hover:text-[#1F1F1F] transition";
+
+    private string UploadTabClass => _activeTab == "upload"
+        ? "flex-1 py-2 rounded-full bg-white shadow-float text-sm font-medium text-[#1F1F1F] transition"
+        : "flex-1 py-2 rounded-full text-sm font-medium text-[#5F6368] hover:text-[#1F1F1F] transition";
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (IsOpen && _activeTab == "webcam" && string.IsNullOrEmpty(_capturedDataUrl) && !_cameraStarted && InteropModule is not null)
+        {
+            _cameraStarted = true;
+            var res = await InteropModule.InvokeAsync<CameraInitResult>("startCamera", _videoRef);
+            if (!res.Ok)
+            {
+                _error = res.Error ?? "Could not start camera. You can switch to the Upload Selfie tab.";
+                StateHasChanged();
+            }
+        }
+    }
+
+    private async Task SwitchToWebcamAsync()
+    {
+        _activeTab = "webcam";
+        _error = null;
+        _cameraStarted = false;
+        await Task.CompletedTask;
+    }
+
+    private async Task SwitchToUploadAsync()
+    {
+        _activeTab = "upload";
+        _error = null;
+        await StopCameraAsync();
+    }
+
+    private async Task CaptureAsync()
+    {
+        if (InteropModule is null) return;
+        _error = null;
+        _capturedDataUrl = await InteropModule.InvokeAsync<string?>("captureFrameDataUrl", _videoRef);
+        if (!string.IsNullOrEmpty(_capturedDataUrl))
+        {
+            await StopCameraAsync();
+        }
+    }
+
+    private async Task RetakeAsync()
+    {
+        _capturedDataUrl = null;
+        _error = null;
+        _cameraStarted = false;
+        await Task.CompletedTask;
+    }
+
+    private async Task OnFileSelectedAsync()
+    {
+        if (InteropModule is null) return;
+        _error = null;
+        _selectedFileName = await InteropModule.InvokeAsync<string?>("getSelectedFileName", _fileInputRef);
+    }
+
+    private async Task ScanAsync()
+    {
+        if (InteropModule is null || _scanning) return;
+        _error = null;
+        _scanning = true;
+
+        try
+        {
+            MatchResponseDto? res;
+            if (_activeTab == "webcam")
+            {
+                var dataUrl = _capturedDataUrl;
+                if (string.IsNullOrEmpty(dataUrl))
+                {
+                    dataUrl = await InteropModule.InvokeAsync<string?>("captureFrameDataUrl", _videoRef);
+                }
+                if (string.IsNullOrEmpty(dataUrl))
+                {
+                    _error = "Please capture a selfie frame or switch to Upload Selfie.";
+                    return;
+                }
+                res = await InteropModule.InvokeAsync<MatchResponseDto>(
+                    "matchDataUrl", dataUrl, AlbumId, Token, UnlockProof ?? string.Empty);
+            }
+            else
+            {
+                res = await InteropModule.InvokeAsync<MatchResponseDto>(
+                    "matchFile", _fileInputRef, AlbumId, Token, UnlockProof ?? string.Empty);
+            }
+
+            if (res is null || !res.Ok)
+            {
+                _error = res?.Error ?? "Could not match selfie.";
+                return;
+            }
+
+            var results = (res.Matches ?? new List<MatchItemDto>())
+                .Select(m => new SelfieMatchResult(m.PhotoId, m.Score))
+                .ToList();
+
+            await StopCameraAsync();
+            _capturedDataUrl = null;
+            _selectedFileName = null;
+            await OnMatchCompleted.InvokeAsync(results);
+        }
+        finally
+        {
+            _scanning = false;
+        }
+    }
+
+    private async Task StopCameraAsync()
+    {
+        _cameraStarted = false;
+        if (InteropModule is not null)
+        {
+            try
+            {
+                await InteropModule.InvokeVoidAsync("stopCamera", _videoRef);
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        await StopCameraAsync();
+        _capturedDataUrl = null;
+        _selectedFileName = null;
+        _error = null;
+        await OnClose.InvokeAsync();
+    }
+}

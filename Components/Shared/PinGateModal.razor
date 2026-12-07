@@ -1,0 +1,81 @@
+<div class="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-modal p-7 w-full max-w-[360px] flex flex-col items-center gap-4">
+        <div class="size-12 rounded-full bg-[#E8F0FE] flex items-center justify-center">
+            <img src="/img/figma/eb369.svg" alt="" width="22" height="22" />
+        </div>
+        <h2 class="text-base font-semibold text-[#1F1F1F] text-center">@AlbumTitle</h2>
+        <p class="text-[13px] text-[#5F6368] text-center">Enter 4-digit album PIN to continue</p>
+
+        <div class="relative flex items-center justify-center gap-3">
+            @for (int i = 0; i < 4; i++)
+            {
+                var hasChar = i < _pin.Length;
+                var isActive = i == _pin.Length || (_pin.Length == 4 && i == 3);
+                var boxClass = isActive
+                    ? "bg-[#F8FAFD] border-2 border-[#1A73E8] text-[#1A73E8]"
+                    : "bg-[#F8FAFD] border border-[#E0E3E7] text-[#1F1F1F]";
+                <div class="@boxClass w-[54px] h-[58px] rounded-xl flex items-center justify-center text-[20px] font-medium select-none">
+                    @(hasChar ? _pin[i].ToString() : (isActive ? "_" : ""))
+                </div>
+            }
+            <input type="text"
+                   inputmode="numeric"
+                   maxlength="4"
+                   autofocus
+                   value="@_pin"
+                   @oninput="OnPinInput"
+                   @onkeydown="OnKeyDown"
+                   aria-label="4-digit album PIN"
+                   class="absolute inset-0 opacity-0 cursor-pointer w-full h-full" />
+        </div>
+
+        @if (!string.IsNullOrEmpty(ErrorMessage))
+        {
+            <p class="text-xs font-medium text-[#D93025] text-center">@ErrorMessage</p>
+        }
+
+        <button type="button"
+                disabled="@(_submitting || _pin.Length != 4)"
+                @onclick="SubmitAsync"
+                class="w-full bg-[#1A73E8] hover:bg-[#1557B0] disabled:opacity-50 text-white rounded-full py-3 px-5 text-sm font-medium transition">
+            @(_submitting ? "Unlocking..." : "Unlock Album")
+        </button>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string AlbumTitle { get; set; } = string.Empty;
+    [Parameter] public string? ErrorMessage { get; set; }
+    [Parameter] public EventCallback<string> OnUnlock { get; set; }
+
+    private string _pin = string.Empty;
+    private bool _submitting;
+
+    private void OnPinInput(ChangeEventArgs e)
+    {
+        var raw = e.Value?.ToString() ?? string.Empty;
+        _pin = new string(raw.Where(char.IsDigit).Take(4).ToArray());
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && _pin.Length == 4)
+        {
+            await SubmitAsync();
+        }
+    }
+
+    private async Task SubmitAsync()
+    {
+        if (_pin.Length != 4 || _submitting) return;
+        _submitting = true;
+        try
+        {
+            await OnUnlock.InvokeAsync(_pin);
+        }
+        finally
+        {
+            _submitting = false;
+        }
+    }
+}

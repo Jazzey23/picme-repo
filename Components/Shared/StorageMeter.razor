@@ -1,0 +1,20 @@
+<div class="bg-[#F8FAFD] border border-[#E0E3E7] rounded-xl p-3.5 flex flex-col gap-2 w-full">
+    <div class="flex items-center gap-1.5">
+        <img src="/img/figma/c4326.svg" alt="" width="16" height="16" class="shrink-0" />
+        <span class="text-sm font-medium text-[#1F1F1F]">Picme Storage</span>
+    </div>
+    <div class="bg-[#EDF2FA] h-1.5 rounded-full overflow-hidden w-full">
+        <div class="h-full rounded-full transition-all duration-300 @BarColorClass" style="width: @PercentWidth%"></div>
+    </div>
+    <p class="text-xs font-medium text-[#1F1F1F]">@QuotaService.FormatBytes(UsedBytes) of @QuotaService.FormatBytes(LimitBytes) used</p>
+    <p class="text-xs font-medium text-[#5F6368] leading-4">Includes your uploads + guest uploads in your albums</p>
+</div>
+
+@code {
+    [Parameter] public long UsedBytes { get; set; }
+    [Parameter] public long LimitBytes { get; set; } = 2_147_483_648L;
+
+    private double Percent => LimitBytes <= 0 ? 0 : Math.Min(100, Math.Round((double)UsedBytes / LimitBytes * 100, 1));
+    private string PercentWidth => Percent.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+    private string BarColorClass => Percent >= 85 ? "bg-[#F9AB00]" : "bg-[#1A73E8]";
+}

@@ -1,0 +1,130 @@
+@page "/account/login"
+@using System.ComponentModel.DataAnnotations
+@using Microsoft.AspNetCore.Identity
+@inject SignInManager<ApplicationUser> SignInManager
+@inject NavigationManager Navigation
+
+<PageTitle>Sign In — Picme</PageTitle>
+
+<div class="relative min-h-screen bg-[#F8FAFD] flex items-center justify-center p-4 overflow-hidden">
+    <AmbientGradientShapes Variant="auth" />
+
+    <div class="relative z-10 w-full max-w-[420px] bg-white border border-[#E0E3E7] rounded-2xl p-8 shadow-modal flex flex-col gap-5">
+        <a href="/" class="inline-flex items-center gap-2.5 self-start">
+            <img src="/img/figma/c5c99.svg" alt="Picme" width="30" height="30" />
+            <span class="font-medium text-[20px] leading-[28px] text-[#1F1F1F]">Picme</span>
+        </a>
+
+        <div class="bg-[#EDF2FA] p-1 rounded-full flex gap-1 w-full">
+            <div class="flex-1 py-2 rounded-full bg-white shadow-float text-center text-sm font-medium text-[#1F1F1F]">
+                Sign In
+            </div>
+            <a href="@RegisterHref"
+               class="flex-1 py-2 rounded-full text-center text-sm font-medium text-[#5F6368] hover:text-[#1F1F1F] transition">
+                Create Account
+            </a>
+        </div>
+
+        <EditForm Model="Input" method="post" OnValidSubmit="LoginUserAsync" FormName="picme-login" class="flex flex-col gap-3.5">
+            <DataAnnotationsValidator />
+
+            @if (!string.IsNullOrEmpty(_errorMessage))
+            {
+                <div class="bg-red-50 border border-red-200 rounded-[10px] px-3.5 py-2.5 text-xs font-medium text-[#D93025]">
+                    @_errorMessage
+                </div>
+            }
+
+            <div class="flex flex-col gap-1.5">
+                <label class="text-xs font-medium text-[#5F6368]" for="login-email">Email Address</label>
+                <InputText id="login-email"
+                           @bind-Value="Input!.Email"
+                           autocomplete="username"
+                           placeholder="you@example.com"
+                           class="w-full bg-[#F8FAFD] border border-[#E0E3E7] focus:border-[#1A73E8] focus:outline-none rounded-[10px] px-3.5 py-[11px] text-[13px] text-[#1F1F1F]" />
+                <ValidationMessage For="() => Input!.Email" class="text-xs text-[#D93025]" />
+            </div>
+
+            <div class="flex flex-col gap-1.5">
+                <label class="text-xs font-medium text-[#5F6368]" for="login-password">Password</label>
+                <InputText id="login-password"
+                           type="password"
+                           @bind-Value="Input!.Password"
+                           autocomplete="current-password"
+                           placeholder="••••••••••••"
+                           class="w-full bg-[#F8FAFD] border border-[#E0E3E7] focus:border-[#1A73E8] focus:outline-none rounded-[10px] px-3.5 py-[11px] text-[13px] text-[#1F1F1F]" />
+                <ValidationMessage For="() => Input!.Password" class="text-xs text-[#D93025]" />
+            </div>
+
+            <button type="submit"
+                    class="mt-1.5 w-full bg-[#1A73E8] hover:bg-[#1557B0] text-white rounded-full py-[11px] px-5 text-sm font-medium transition">
+                Sign In
+            </button>
+        </EditForm>
+
+        <p class="text-xs font-medium text-[#5F6368] text-center leading-4">
+            Create an account to host albums and unlock your personal 2 GB Picme storage.
+        </p>
+    </div>
+</div>
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromForm] private InputModel? Input { get; set; }
+
+    [SupplyParameterFromQuery(Name = "returnUrl")]
+    public string? ReturnUrl { get; set; }
+
+    private string? _errorMessage;
+
+    private string SafeReturnUrl => IsSafeLocalUrl(ReturnUrl) ? ReturnUrl! : "/albums";
+
+    private string RegisterHref => string.IsNullOrEmpty(ReturnUrl)
+        ? "/account/register"
+        : $"/account/register?returnUrl={Uri.EscapeDataString(ReturnUrl)}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        Input ??= new();
+        if (HttpMethods.IsGet(HttpContext.Request.Method) && HttpContext.User.Identity?.IsAuthenticated == true)
+        {
+            Navigation.NavigateTo(SafeReturnUrl);
+        }
+        await Task.CompletedTask;
+    }
+
+    private async Task LoginUserAsync()
+    {
+        if (Input is null) return;
+        var result = await SignInManager.PasswordSignInAsync(
+            Input.Email.Trim(),
+            Input.Password,
+            isPersistent: true,
+            lockoutOnFailure: false);
+
+        if (result.Succeeded)
+        {
+            Navigation.NavigateTo(SafeReturnUrl, forceLoad: true);
+            return;
+        }
+
+        _errorMessage = "Invalid email or password.";
+    }
+
+    private static bool IsSafeLocalUrl(string? url)
+        => !string.IsNullOrWhiteSpace(url)
+           && url.StartsWith('/')
+           && !url.StartsWith("//")
+           && !url.StartsWith("/\\");
+
+    private sealed class InputModel
+    {
+        [Required(ErrorMessage = "Email is required.")]
+        [EmailAddress(ErrorMessage = "Enter a valid email address.")]
+        public string Email { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Password is required.")]
+        public string Password { get; set; } = string.Empty;
+    }
+}

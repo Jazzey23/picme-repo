@@ -1,0 +1,473 @@
+let state = {
+  dotnetRef: null,
+  albumId: null,
+  token: null,
+  unlock: null,
+  guestId: null,
+  guestName: 'Guest',
+  dragCounter: 0,
+  fileInput: null,
+  dragBound: false,
+  lightboxDotnetRef: null,
+  lightboxKeyHandler: null,
+  cameraStream: null,
+  queue: [],
+  activeCount: 0,
+  uploadSeq: 0,
+  batchErrors: 0
+};
+
+function ensureGuestId() {
+  let id = localStorage.getItem('picme_guest_id');
+  if (!id) {
+    id = (crypto && crypto.randomUUID)
+      ? crypto.randomUUID().replace(/-/g, '')
+      : Math.random().toString(36).slice(2) + Date.now().toString(36);
+    localStorage.setItem('picme_guest_id', id);
+  }
+  return id;
+}
+
+export function getGuestIdentity() {
+  const guestId = ensureGuestId();
+  const guestName = localStorage.getItem('picme_guest_name') || 'Guest';
+  state.guestId = guestId;
+  state.guestName = guestName;
+  return { guestId, guestName };
+}
+
+export function setGuestName(name) {
+  const cleaned = (name || '').trim().slice(0, 80) || 'Guest';
+  localStorage.setItem('picme_guest_name', cleaned);
+  state.guestName = cleaned;
+  return cleaned;
+}
+
+export function getUnlockProof(albumId) {
+  return sessionStorage.getItem(`picme_unlock_${albumId}`) || null;
+}
+
+export function setUnlockProof(albumId, proof) {
+  if (proof) {
+    sessionStorage.setItem(`picme_unlock_${albumId}`, proof);
+    state.unlock = proof;
+  }
+}
+
+export async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } finally {
+    document.body.removeChild(ta);
+  }
+  return ok;
+}
+
+export function init(dotnetRef, albumId, token, unlock, guestName) {
+  state.dotnetRef = dotnetRef;
+  state.albumId = albumId;
+  state.token = token || '';
+  state.unlock = unlock || '';
+  state.guestId = ensureGuestId();
+  state.guestName = guestName || localStorage.getItem('picme_guest_name') || 'Guest';
+
+  if (!state.fileInput) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.accept = 'image/*,.arw';
+    input.className = 'hidden';
+    input.addEventListener('change', () => {
+      if (input.files && input.files.length > 0) {
+        enqueueFiles(Array.from(input.files));
+        input.value = '';
+      }
+    });
+    document.body.appendChild(input);
+    state.fileInput = input;
+  }
+
+  if (!state.dragBound) {
+    state.dragBound = true;
+
+    window.addEventListener('dragenter', (e) => {
+      if (!state.dotnetRef || !hasFiles(e)) return;
+      e.preventDefault();
+      state.dragCounter++;
+      if (state.dragCounter === 1) {
+        state.dotnetRef.invokeMethodAsync('SetDragOverlay', true).catch(() => {});
+      }
+    });
+
+    window.addEventListener('dragover', (e) => {
+      if (!state.dotnetRef || !hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = 'copy';
+      }
+    });
+
+    window.addEventListener('dragleave', (e) => {
+      if (!state.dotnetRef) return;
+      if (state.dragCounter > 0) {
+        state.dragCounter--;
+        if (state.dragCounter === 0) {
+          state.dotnetRef.invokeMethodAsync('SetDragOverlay', false).catch(() => {});
+        }
+      }
+    });
+
+    window.addEventListener('drop', (e) => {
+      if (!state.dotnetRef) return;
+      if (hasFiles(e)) {
+        e.preventDefault();
+      }
+      state.dragCounter = 0;
+      state.dotnetRef.invokeMethodAsync('SetDragOverlay', false).catch(() => {});
+      const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+      if (files.length > 0) {
+        enqueueFiles(files);
+      }
+    });
+  }
+}
+
+export function updateContext(token, unlock, guestName) {
+  if (token !== undefined && token !== null) state.token = token;
+  if (unlock !== undefined && unlock !== null) state.unlock = unlock;
+  if (guestName) state.guestName = guestName;
+}
+
+export function disposeWorkspace() {
+  state.dotnetRef = null;
+  state.dragCounter = 0;
+  stopCamera();
+  unregisterLightboxKeys();
+}
+
+export function pickFiles() {
+  if (state.fileInput) {
+    state.fileInput.click();
+  }
+}
+
+function hasFiles(e) {
+  const types = e.dataTransfer?.types;
+  if (!types) return false;
+  return Array.from(types).includes('Files');
+}
+
+function enqueueFiles(files) {
+  if (!state.albumId || !state.dotnetRef) return;
+
+  for (const file of files) {
+    const id = `u_${++state.uploadSeq}`;
+    state.queue.push({ id, file });
+    state.dotnetRef.invokeMethodAsync('OnUploadStatus', id, file.name, file.size, 'queued', '').catch(() => {});
+  }
+  pumpQueue();
+}
+
+function pumpQueue() {
+  while (state.activeCount < 3 && state.queue.length > 0) {
+    const item = state.queue.shift();
+    state.activeCount++;
+    uploadSingle(item).finally(() => {
+      state.activeCount--;
+      if (state.queue.length > 0) {
+        pumpQueue();
+      } else if (state.activeCount === 0 && state.dotnetRef) {
+        state.dotnetRef.invokeMethodAsync('OnUploadsCompleted').catch(() => {});
+      }
+    });
+  }
+}
+
+function toJpegFileName(fileName) {
+  const base = (fileName || 'photo').replace(/\.[^.\/\\]+$/, '') || 'photo';
+  return `${base}.jpg`;
+}
+
+export async function convertFileToJpegFallback(file, quality = 0.92) {
+  if (!file) return null;
+
+  const drawToJpegBlob = async (source, width, height) => {
+    if (!width || !height) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(source, 0, 0, width, height);
+    return await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+  };
+
+  let blob = null;
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      try {
+        blob = await drawToJpegBlob(bitmap, bitmap.width, bitmap.height);
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Fall through to HTMLImageElement decoding (handles SVG and some browser formats)
+    }
+  }
+
+  if (!blob) {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Image decode failed'));
+        el.src = objectUrl;
+      });
+      const width = img.naturalWidth || img.width;
+      const height = img.naturalHeight || img.height;
+      blob = await drawToJpegBlob(img, width, height);
+    } catch {
+      blob = null;
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  if (!blob) return null;
+  return new File([blob], toJpegFileName(file.name), { type: 'image/jpeg' });
+}
+
+async function postPhotoFile(file, headers) {
+  const formData = new FormData();
+  formData.append('files', file, file.name);
+  formData.append('guestId', state.guestId || ensureGuestId());
+  formData.append('guestName', state.guestName || 'Guest');
+
+  return await fetch(`/api/albums/${state.albumId}/photos`, {
+    method: 'POST',
+    headers,
+    body: formData
+  });
+}
+
+async function uploadSingle(item) {
+  const { id, file } = item;
+  if (state.dotnetRef) {
+    await state.dotnetRef.invokeMethodAsync('OnUploadStatus', id, file.name, file.size, 'uploading', '').catch(() => {});
+  }
+
+  const headers = {};
+  if (state.token) headers['X-Album-Token'] = state.token;
+  if (state.unlock) headers['X-Album-Unlock'] = state.unlock;
+
+  try {
+    let activeFile = file;
+    let resp = await postPhotoFile(activeFile, headers);
+
+    // Client-side fallback: if server rejects an unsupported format (e.g. AVIF, SVG, HEIC),
+    // convert to generic JPEG in the browser and retry once.
+    if (resp.status === 415) {
+      const converted = await convertFileToJpegFallback(activeFile);
+      if (converted) {
+        activeFile = converted;
+        resp = await postPhotoFile(activeFile, headers);
+      }
+    }
+
+    if (resp.ok) {
+      if (state.dotnetRef) {
+        await state.dotnetRef.invokeMethodAsync('OnUploadStatus', id, activeFile.name, activeFile.size, 'done', '').catch(() => {});
+      }
+      return;
+    }
+
+    let message = `Upload failed (${resp.status})`;
+    let statusKey = 'error';
+    try {
+      const json = await resp.json();
+      if (json?.message) message = json.message;
+      else if (json?.error) message = json.error;
+      if (resp.status === 413 || json?.error === 'quota_exceeded') {
+        statusKey = 'quota';
+      }
+    } catch {
+      // keep default message
+    }
+
+    if (state.dotnetRef) {
+      await state.dotnetRef.invokeMethodAsync('OnUploadStatus', id, file.name, file.size, statusKey, message).catch(() => {});
+    }
+  } catch (err) {
+    if (state.dotnetRef) {
+      await state.dotnetRef.invokeMethodAsync('OnUploadStatus', id, file.name, file.size, 'error', err?.message || 'Network error').catch(() => {});
+    }
+  }
+}
+
+export function downloadZip(albumId, photoIds, token, unlock) {
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = `/api/albums/${albumId}/export-zip`;
+  form.style.display = 'none';
+
+  const addField = (name, value) => {
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = name;
+    input.value = value ?? '';
+    form.appendChild(input);
+  };
+
+  addField('photoIds', (photoIds || []).join(','));
+  addField('t', token || '');
+  addField('u', unlock || '');
+
+  document.body.appendChild(form);
+  form.submit();
+  setTimeout(() => {
+    if (form.parentNode) form.parentNode.removeChild(form);
+  }, 1500);
+}
+
+export async function startCamera(videoEl) {
+  stopCamera();
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return { ok: false, error: 'Camera API is unavailable in this browser context.' };
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false
+    });
+    state.cameraStream = stream;
+    if (videoEl) {
+      videoEl.srcObject = stream;
+      await videoEl.play().catch(() => {});
+    }
+    return { ok: true, error: null };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Camera permission denied.' };
+  }
+}
+
+export function stopCamera(videoEl) {
+  if (state.cameraStream) {
+    for (const track of state.cameraStream.getTracks()) {
+      track.stop();
+    }
+    state.cameraStream = null;
+  }
+  if (videoEl && videoEl.srcObject) {
+    videoEl.srcObject = null;
+  }
+}
+
+export async function captureFrameDataUrl(videoEl) {
+  if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = videoEl.videoWidth;
+  canvas.height = videoEl.videoHeight;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.92);
+}
+
+export async function matchDataUrl(dataUrl, albumId, token, unlock) {
+  const res = await fetch(dataUrl);
+  const blob = await res.blob();
+  return await postSelfieBlob(blob, 'selfie.jpg', albumId, token, unlock);
+}
+
+export async function matchFile(inputEl, albumId, token, unlock) {
+  const file = inputEl?.files?.[0];
+  if (!file) {
+    return { ok: false, status: 400, error: 'Please select a selfie photo first.', matches: [] };
+  }
+  return await postSelfieBlob(file, file.name, albumId, token, unlock);
+}
+
+export function getSelectedFileName(inputEl) {
+  return inputEl?.files?.[0]?.name || null;
+}
+
+async function postSelfieBlob(blob, filename, albumId, token, unlock, allowFallback = true) {
+  const formData = new FormData();
+  formData.append('selfie', blob, filename);
+
+  const headers = {};
+  if (token) headers['X-Album-Token'] = token;
+  if (unlock) headers['X-Album-Unlock'] = unlock;
+
+  try {
+    const resp = await fetch(`/api/albums/${albumId}/match-selfie`, {
+      method: 'POST',
+      headers,
+      body: formData
+    });
+
+    if (resp.status === 415 && allowFallback) {
+      const converted = await convertFileToJpegFallback(blob);
+      if (converted) {
+        return await postSelfieBlob(converted, converted.name, albumId, token, unlock, false);
+      }
+    }
+
+    if (resp.ok) {
+      const matches = await resp.json();
+      return { ok: true, status: resp.status, error: null, matches };
+    }
+
+    let message = `Scan failed (${resp.status})`;
+    try {
+      const err = await resp.json();
+      if (err?.message) message = err.message;
+      else if (err?.error) message = err.error;
+    } catch {
+      // ignore
+    }
+    return { ok: false, status: resp.status, error: message, matches: [] };
+  } catch (err) {
+    return { ok: false, status: 0, error: err?.message || 'Network error', matches: [] };
+  }
+}
+
+export function registerLightboxKeys(dotnetRef) {
+  unregisterLightboxKeys();
+  state.lightboxDotnetRef = dotnetRef;
+  state.lightboxKeyHandler = (e) => {
+    if (!state.lightboxDotnetRef) return;
+    if (e.key === 'Escape' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      state.lightboxDotnetRef.invokeMethodAsync('OnLightboxKey', e.key).catch(() => {});
+    }
+  };
+  document.addEventListener('keydown', state.lightboxKeyHandler);
+}
+
+export function unregisterLightboxKeys() {
+  if (state.lightboxKeyHandler) {
+    document.removeEventListener('keydown', state.lightboxKeyHandler);
+    state.lightboxKeyHandler = null;
+  }
+  state.lightboxDotnetRef = null;
+}

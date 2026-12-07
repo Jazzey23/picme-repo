@@ -1,0 +1,1210 @@
+@page "/album/{Slug}"
+@rendermode InteractiveServer
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject AlbumService AlbumService
+@inject AlbumAccessService AccessService
+@inject IStorageService Storage
+@inject QuotaService QuotaService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>@(_album?.Title ?? "Album") — Picme</PageTitle>
+
+@if (_loading)
+{
+    <div class="min-h-screen bg-[#F8FAFD] flex items-center justify-center p-6">
+        <div class="text-sm font-medium text-[#5F6368]">Opening Picme workspace...</div>
+    </div>
+}
+else if (!string.IsNullOrEmpty(_accessError))
+{
+    <div class="min-h-screen bg-[#F8FAFD] flex items-center justify-center p-6">
+        <div class="max-w-md w-full bg-white border border-[#E0E3E7] rounded-2xl p-8 text-center shadow-modal flex flex-col items-center gap-3">
+            <div class="size-12 rounded-full bg-[#E8F0FE] flex items-center justify-center">
+                <img src="/img/figma/b45bf.svg" alt="" width="28" height="28" />
+            </div>
+            <h1 class="text-xl font-medium text-[#1F1F1F]">@_accessErrorTitle</h1>
+            <p class="text-[13px] text-[#5F6368]">@_accessError</p>
+            <a href="/" class="mt-2 bg-[#1A73E8] hover:bg-[#1557B0] text-white rounded-full px-6 py-2.5 text-sm font-medium transition">
+                Back to Picme Home
+            </a>
+        </div>
+    </div>
+}
+else if (_needsPin)
+{
+    <div class="min-h-screen bg-[#F8FAFD] relative">
+        <PinGateModal AlbumTitle="@_album!.Title"
+                      ErrorMessage="@_pinError"
+                      OnUnlock="HandlePinUnlockAsync" />
+    </div>
+}
+else if (_album is not null)
+{
+    <div class="h-screen overflow-hidden flex bg-[#F8FAFD]">
+        <aside class="w-64 shrink-0 bg-white border-r border-[#E0E3E7] hidden md:flex flex-col gap-4 px-4 py-[18px]">
+            @if (_isAuthenticated)
+            {
+                <a href="/albums" class="inline-flex items-center gap-2 hover:opacity-80 transition self-start">
+                    <img src="/img/figma/c88c8.svg" alt="Back to Album Hub" width="18" height="18" />
+                    <img src="/img/figma/aa884.svg" alt="Picme" width="26" height="26" />
+                    <span class="font-medium text-[20px] leading-[28px] text-[#1F1F1F]">Picme</span>
+                </a>
+            }
+            else
+            {
+                <a href="/" class="inline-flex items-center gap-2 hover:opacity-80 transition self-start">
+                    <img src="/img/figma/aa884.svg" alt="Picme" width="26" height="26" />
+                    <span class="font-medium text-[20px] leading-[28px] text-[#1F1F1F]">Picme</span>
+                </a>
+            }
+
+            <button type="button"
+                    @onclick="PickFilesAsync"
+                    class="bg-white border border-[#E0E3E7] rounded-full pl-[18px] pr-5 py-[11px] shadow-float hover:shadow-md flex items-center gap-2 self-start text-sm font-medium text-[#1F1F1F] transition">
+                <img src="/img/figma/850b8.svg" alt="" width="18" height="18" />
+                <span>Upload Photos</span>
+            </button>
+
+            <nav class="flex flex-col gap-1 w-full overflow-y-auto min-h-0 flex-1">
+                <button type="button"
+                        @onclick="SelectAllPhotosFilter"
+                        class="@AllPhotosNavClass">
+                    <img src="/img/figma/adef5.svg" alt="" width="18" height="18" class="shrink-0" />
+                    <span class="flex-1 text-left">All Photos</span>
+                    <span class="text-xs font-medium">@_photos.Count</span>
+                </button>
+
+                <button type="button"
+                        @onclick="SelectPhotosOfYouFilter"
+                        class="@PhotosOfYouNavClass">
+                    <img src="/img/figma/94f58.svg" alt="" width="18" height="18" class="shrink-0" />
+                    <span class="flex-1 text-left">Photos of You</span>
+                    <span class="text-xs font-medium">@(_hasSelfieScan ? SelfieMatchedPhotos.Count.ToString() : "Scan")</span>
+                </button>
+
+                <div class="flex items-center gap-1.5 px-3.5 pt-2.5 pb-1">
+                    <span class="flex-1 text-xs font-medium text-[#5F6368]">By Contributor</span>
+                    <img src="/img/figma/ce333.svg" alt="" width="14" height="14" />
+                </div>
+
+                @foreach (var contributor in Contributors)
+                {
+                    var active = _filterMode == FilterMode.Contributor && string.Equals(_contributorFilter, contributor.Name, StringComparison.OrdinalIgnoreCase);
+                    <button type="button"
+                            @key="contributor.Name"
+                            @onclick="() => SelectContributorFilter(contributor.Name)"
+                            class="@(active ? "bg-[#E8F0FE] text-[#1A73E8] rounded-full px-3.5 py-1.5 flex items-center gap-2.5 w-full" : "hover:bg-[#F8FAFD] text-[#1F1F1F] rounded-full px-3.5 py-1.5 flex items-center gap-2.5 w-full")">
+                        <span class="@contributor.ColorClass size-[22px] rounded-full text-white text-xs font-medium flex items-center justify-center shrink-0">
+                            @contributor.Initial
+                        </span>
+                        <span class="flex-1 text-left text-[13px] truncate">@contributor.Name</span>
+                        <span class="text-xs font-medium text-[#5F6368]">@contributor.Count</span>
+                    </button>
+                }
+            </nav>
+
+            <div class="bg-[#F8FAFD] border border-[#E0E3E7] rounded-xl p-3 flex flex-col gap-2 shrink-0">
+                <div class="flex items-center gap-1.5">
+                    @if (AllIndexed)
+                    {
+                        <img src="/img/figma/b0e69.svg" alt="" width="16" height="16" class="shrink-0" />
+                        <span class="text-xs font-medium text-[#1E8E3E]">
+                            Face Index Ready • @ProcessedCount/@_photos.Count
+                        </span>
+                    }
+                    else
+                    {
+                        <span class="size-2.5 rounded-full bg-[#F9AB00] animate-pulse shrink-0"></span>
+                        <span class="text-xs font-medium text-[#F9AB00]">
+                            Indexing Faces • @ProcessedCount/@_photos.Count scanned
+                        </span>
+                    }
+                </div>
+
+                <p class="text-xs font-medium text-[#1F1F1F]">
+                    @_photos.Count @(_photos.Count == 1 ? "photo" : "photos") • @QuotaService.FormatBytes(TotalAlbumBytes)
+                </p>
+
+                <div class="text-xs font-medium text-[#5F6368] leading-4">
+                    @if (_isAuthenticated)
+                    {
+                        <p>Your Picme Storage: @QuotaService.FormatBytes(_userUsedBytes) / @QuotaService.FormatBytes(_userLimitBytes)</p>
+                    }
+                    else
+                    {
+                        <p>Guest Mode • Uploads use @_hostName's storage</p>
+                    }
+                    <p>Auto-expires in @DaysLeft @(DaysLeft == 1 ? "day" : "days")</p>
+                </div>
+            </div>
+        </aside>
+
+        <div class="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+            <header class="h-16 bg-white border-b border-[#E0E3E7] px-4 md:px-6 flex items-center gap-3 shrink-0">
+                <div class="flex items-center gap-2 min-w-0">
+                    @if (_isAuthenticated)
+                    {
+                        <a href="/albums" class="md:hidden p-1.5 rounded-full hover:bg-[#EDF2FA]" aria-label="Back to albums">
+                            <img src="/img/figma/c88c8.svg" alt="" width="18" height="18" />
+                        </a>
+                    }
+                    <h1 class="text-base font-semibold text-[#1F1F1F] truncate">@_album.Title</h1>
+                </div>
+
+                <span class="bg-[#EDF2FA] text-[#5F6368] rounded-full px-2.5 py-0.5 text-xs font-medium hidden sm:inline shrink-0">
+                    Host: @_hostName
+                </span>
+
+                <button type="button"
+                        @onclick="CopyInviteLinkAsync"
+                        class="bg-white border border-[#E0E3E7] hover:bg-[#F8FAFD] rounded-full px-3 py-1.5 flex items-center gap-1.5 text-xs font-medium text-[#1A73E8] transition shrink-0">
+                    <img src="/img/figma/415b0.svg" alt="" width="15" height="15" />
+                    <span class="hidden sm:inline">Copy Invite Link</span>
+                </button>
+
+                <div class="bg-[#EDF2FA] rounded-full h-[38px] px-3.5 flex items-center gap-2 flex-1 min-w-[120px]">
+                    <img src="/img/figma/a512c.svg" alt="" width="16" height="16" class="shrink-0" />
+                    <input type="search"
+                           @bind="_search"
+                           @bind:event="oninput"
+                           placeholder="Search by filename or friend's name..."
+                           class="w-full bg-transparent text-[13px] text-[#1F1F1F] placeholder:text-[#5F6368] focus:outline-none" />
+                </div>
+
+                @if (_isAuthenticated)
+                {
+                    <div class="bg-[#F8FAFD] border border-[#E0E3E7] rounded-full px-3 py-1.5 hidden xl:flex items-center gap-1.5 shrink-0">
+                        <img src="/img/figma/855dd.svg" alt="" width="15" height="15" />
+                        <span class="text-xs font-medium text-[#1F1F1F] whitespace-nowrap">
+                            @_currentDisplayName • Using Your Picme Storage
+                        </span>
+                    </div>
+                }
+                else
+                {
+                    <div class="bg-[#F8FAFD] border border-[#E0E3E7] rounded-full px-3 py-1.5 hidden lg:flex items-center gap-1.5 shrink-0">
+                        <img src="/img/figma/855dd.svg" alt="" width="14" height="14" />
+                        @if (_editingGuestName)
+                        {
+                            <input type="text"
+                                   @bind="_guestNameDraft"
+                                   @bind:event="oninput"
+                                   @onkeydown="OnGuestNameKeyDownAsync"
+                                   @onblur="SaveGuestNameAsync"
+                                   maxlength="40"
+                                   class="w-24 bg-white border border-[#1A73E8] rounded px-1.5 py-0.5 text-xs text-[#1F1F1F] focus:outline-none" />
+                        }
+                        else
+                        {
+                            <button type="button"
+                                    @onclick="StartEditGuestName"
+                                    class="inline-flex items-center gap-1 text-xs font-medium text-[#1F1F1F] hover:text-[#1A73E8]"
+                                    title="Edit your guest display name">
+                                <span>Guest: @_guestName • Using Host's Storage</span>
+                                <img src="/img/figma/04d60.svg" alt="Edit name" width="13" height="13" />
+                            </button>
+                        }
+                        <span class="text-xs text-[#5F6368]">•</span>
+                        <a href="@LoginReturnUrl" class="text-xs font-medium text-[#1A73E8] hover:underline whitespace-nowrap">
+                            Sign in
+                        </a>
+                    </div>
+                }
+
+                <button type="button"
+                        @onclick="() => _showSelfieModal = true"
+                        class="bg-[#1A73E8] hover:bg-[#1557B0] text-white rounded-full pl-3.5 pr-4 py-2 flex items-center gap-1.5 text-sm font-medium transition shrink-0">
+                    <img src="/img/figma/d1b6f.svg" alt="" width="16" height="16" />
+                    <span class="hidden sm:inline">Find My Photos</span>
+                </button>
+            </header>
+
+            <div class="md:hidden bg-white border-b border-[#E0E3E7] px-4 py-2 flex items-center gap-2 overflow-x-auto shrink-0">
+                <button type="button" @onclick="PickFilesAsync" class="bg-[#E8F0FE] text-[#1A73E8] rounded-full px-3 py-1 text-xs font-medium shrink-0">
+                    + Upload
+                </button>
+                <button type="button" @onclick="SelectAllPhotosFilter" class="rounded-full px-3 py-1 text-xs font-medium border border-[#E0E3E7] shrink-0">
+                    All (@_photos.Count)
+                </button>
+                <button type="button" @onclick="SelectPhotosOfYouFilter" class="rounded-full px-3 py-1 text-xs font-medium border border-[#E0E3E7] shrink-0">
+                    Of You @(_hasSelfieScan ? $"({SelfieMatchedPhotos.Count})" : "")
+                </button>
+            </div>
+
+            <main class="flex-1 overflow-y-auto px-5 md:px-6 py-[18px] relative flex flex-col gap-4">
+                <AmbientGradientShapes Variant="workspace" />
+
+                @if (_filterMode == FilterMode.PhotosOfYou && _hasSelfieScan)
+                {
+                    <div class="relative z-10 bg-white border border-[#E0E3E7] rounded-xl px-4 py-2.5 flex flex-wrap items-center gap-4 shrink-0">
+                        <div class="flex flex-col">
+                            <span class="text-base font-semibold text-[#1F1F1F]">Photos of You (@FilteredPhotos.Count)</span>
+                            <span class="text-xs font-medium text-[#5F6368]">Adjust match sensitivity for sunglasses or low light</span>
+                        </div>
+
+                        <div class="flex-1"></div>
+
+                        <div class="flex items-center gap-2.5">
+                            <span class="text-xs font-medium text-[#5F6368]">Strict</span>
+                            <input type="range"
+                                   min="0.36"
+                                   max="0.55"
+                                   step="0.01"
+                                   value="@_matchThreshold.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)"
+                                   @oninput="OnThresholdChanged"
+                                   aria-label="Match sensitivity"
+                                   class="w-40 accent-[#1A73E8] cursor-pointer" />
+                            <span class="text-xs font-medium text-[#5F6368]">Broad</span>
+                            <span class="bg-[#E8F0FE] text-[#1A73E8] rounded-full px-2 py-0.5 text-xs font-medium">
+                                @($"{Math.Round(_matchThreshold * 100)}%")
+                            </span>
+                        </div>
+
+                        @if (FilteredPhotos.Count > 0 && _selectedIds.Count == 0)
+                        {
+                            <button type="button"
+                                    @onclick="DownloadAllFilteredZipAsync"
+                                    class="bg-[#1A73E8] hover:bg-[#1557B0] text-white rounded-full px-4 py-2 flex items-center gap-1.5 text-sm font-medium transition">
+                                <img src="/img/figma/70300.svg" alt="" width="15" height="15" />
+                                <span>Download @FilteredPhotos.Count (ZIP)</span>
+                            </button>
+                        }
+
+                        <div class="bg-white border border-[#E0E3E7] rounded-full p-[3px] flex gap-0.5 shrink-0">
+                            <button type="button" @onclick="() => _isListView = false" class="@GridToggleClass" aria-label="Grid view">
+                                <img src="/img/figma/908ca.svg" alt="" width="16" height="16" />
+                            </button>
+                            <button type="button" @onclick="() => _isListView = true" class="@ListToggleClass" aria-label="List view">
+                                <img src="/img/figma/c2e18.svg" alt="" width="16" height="16" />
+                            </button>
+                        </div>
+                    </div>
+                }
+
+                @if (_selectedIds.Count > 0)
+                {
+                    <div class="relative z-10 bg-[#E8F0FE] rounded-full min-h-[48px] pl-4 pr-3 py-2 flex flex-wrap items-center gap-3.5 shrink-0">
+                        <button type="button"
+                                @onclick="ClearSelection"
+                                class="p-1 rounded-full hover:bg-white/60 transition"
+                                aria-label="Clear selection">
+                            <img src="/img/figma/c9718.svg" alt="" width="16" height="16" />
+                        </button>
+                        <span class="text-sm font-medium text-[#1A73E8]">@_selectedIds.Count selected</span>
+                        <button type="button"
+                                @onclick="SelectAllVisible"
+                                class="text-sm font-medium text-[#1A73E8] hover:underline">
+                            Select All
+                        </button>
+                        <div class="flex-1"></div>
+                        <button type="button"
+                                @onclick="DownloadSelectedZipAsync"
+                                class="bg-[#1A73E8] hover:bg-[#1557B0] text-white rounded-full px-[18px] py-2 flex items-center gap-2 text-sm font-medium transition">
+                            <img src="/img/figma/70300.svg" alt="" width="15" height="15" />
+                            <span>Download Selected (ZIP)</span>
+                        </button>
+                    </div>
+                }
+                else if (!(_filterMode == FilterMode.PhotosOfYou && _hasSelfieScan))
+                {
+                    <div class="relative z-10 min-h-[40px] flex flex-wrap items-center gap-3 shrink-0">
+                        <h2 class="text-[20px] leading-[28px] font-medium text-[#1F1F1F]">@SubHeaderTitle</h2>
+
+                        <select @bind="_sortOrder"
+                                class="bg-white border border-[#E0E3E7] rounded-full px-3 py-1.5 text-xs font-medium text-[#1F1F1F] focus:outline-none focus:border-[#1A73E8]">
+                            <option value="newest">Sort: Newest first</option>
+                            <option value="oldest">Sort: Oldest first</option>
+                            <option value="largest">Sort: Largest first</option>
+                        </select>
+
+                        <select @onchange="OnContributorDropdownChanged"
+                                value="@(_filterMode == FilterMode.Contributor ? _contributorFilter : "")"
+                                class="bg-white border border-[#E0E3E7] rounded-full px-3 py-1.5 text-xs font-medium text-[#1F1F1F] focus:outline-none focus:border-[#1A73E8]">
+                            <option value="">Contributor: All</option>
+                            @foreach (var c in Contributors)
+                            {
+                                <option value="@c.Name">@c.Name (@c.Count)</option>
+                            }
+                        </select>
+
+                        <div class="flex-1"></div>
+
+                        <div class="bg-white border border-[#E0E3E7] rounded-full p-[3px] flex gap-0.5 shrink-0">
+                            <button type="button" @onclick="() => _isListView = false" class="@GridToggleClass" aria-label="Grid view">
+                                <img src="/img/figma/908ca.svg" alt="" width="16" height="16" />
+                            </button>
+                            <button type="button" @onclick="() => _isListView = true" class="@ListToggleClass" aria-label="List view">
+                                <img src="/img/figma/c2e18.svg" alt="" width="16" height="16" />
+                            </button>
+                        </div>
+                    </div>
+                }
+
+                @if (FilteredPhotos.Count == 0)
+                {
+                    <div class="relative z-10 max-w-md mx-auto mt-12 bg-white border border-[#E0E3E7] rounded-2xl p-8 text-center shadow-float flex flex-col items-center gap-3">
+                        <img src="/img/figma/1265b.svg" alt="" width="36" height="36" />
+                        <h3 class="text-base font-semibold text-[#1F1F1F]">
+                            @(_filterMode == FilterMode.PhotosOfYou ? "No matching photos found" : "No photos here yet")
+                        </h3>
+                        <p class="text-[13px] text-[#5F6368]">
+                            @(_filterMode == FilterMode.PhotosOfYou
+                                ? "Try lowering the sensitivity slider toward Broad or scanning another clear front-facing selfie."
+                                : "Drag and drop photos anywhere onto this window or click Upload Photos to add memories.")
+                        </p>
+                        @if (_filterMode != FilterMode.PhotosOfYou)
+                        {
+                            <button type="button"
+                                    @onclick="PickFilesAsync"
+                                    class="mt-1 bg-[#1A73E8] hover:bg-[#1557B0] text-white rounded-full px-5 py-2.5 text-sm font-medium transition">
+                                Upload Photos
+                            </button>
+                        }
+                    </div>
+                }
+                else if (_isListView)
+                {
+                    <div class="relative z-10 bg-white border border-[#E0E3E7] rounded-xl overflow-x-auto">
+                        <table class="w-full text-left border-collapse min-w-[780px]">
+                            <thead>
+                                <tr class="bg-[#F8FAFD] border-b border-[#E0E3E7] text-xs font-medium text-[#5F6368]">
+                                    <th class="py-2.5 pl-4 pr-2 w-10">
+                                        <input type="checkbox"
+                                               checked="@AllVisibleSelected"
+                                               @onchange="ToggleSelectAllFromCheckbox"
+                                               class="size-4 accent-[#1A73E8] rounded cursor-pointer" />
+                                    </th>
+                                    <th class="py-2.5 px-3">File Name</th>
+                                    <th class="py-2.5 px-3">Uploaded By</th>
+                                    <th class="py-2.5 px-3">Storage Charged To</th>
+                                    <th class="py-2.5 px-3">Date Uploaded</th>
+                                    <th class="py-2.5 px-3">Faces</th>
+                                    <th class="py-2.5 px-3">File Size</th>
+                                    <th class="py-2.5 pr-4 pl-2 text-right">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-[#E0E3E7]">
+                                @for (int i = 0; i < FilteredPhotos.Count; i++)
+                                {
+                                    var index = i;
+                                    var photo = FilteredPhotos[i];
+                                    var isSelected = _selectedIds.Contains(photo.Id);
+                                    var isMemberQuota = photo.UploaderUserId is not null;
+                                    <tr @key="photo.Id"
+                                        class="@(isSelected ? "bg-[#E8F0FE]/70" : "hover:bg-[#EDF2FA]/50") transition">
+                                        <td class="py-2.5 pl-4 pr-2">
+                                            <button type="button"
+                                                    @onclick="(e) => HandlePhotoSelect(photo.Id, index, e)"
+                                                    class="@(isSelected ? "size-4 rounded bg-[#1A73E8] flex items-center justify-center" : "size-4 rounded border border-[#5F6368] bg-white flex items-center justify-center")">
+                                                @if (isSelected)
+                                                {
+                                                    <img src="/img/figma/45472.svg" alt="" width="10" height="10" />
+                                                }
+                                            </button>
+                                        </td>
+                                        <td class="py-2.5 px-3">
+                                            <button type="button"
+                                                    @onclick="() => OpenLightboxAsync(photo)"
+                                                    class="flex items-center gap-2.5 text-left group">
+                                                <img src="@ThumbUrl(photo.Id)"
+                                                     alt="@photo.OriginalFileName"
+                                                     class="size-9 rounded-md object-cover bg-[#EDF2FA] shrink-0" />
+                                                <span class="text-[13px] text-[#1F1F1F] group-hover:text-[#1A73E8] truncate max-w-[240px]">
+                                                    @photo.OriginalFileName
+                                                </span>
+                                            </button>
+                                        </td>
+                                        <td class="py-2.5 px-3 text-[13px] text-[#1F1F1F]">@photo.UploaderName</td>
+                                        <td class="py-2.5 px-3">
+                                            <div class="flex items-center gap-1.5">
+                                                <img src="@(isMemberQuota ? "/img/figma/515e8.svg" : "/img/figma/07c50.svg")" alt="" width="14" height="14" />
+                                                <span class="@(isMemberQuota ? "text-xs font-medium text-[#1E8E3E]" : "text-xs font-medium text-[#5F6368]")">
+                                                    @photo.QuotaChargedLabel
+                                                </span>
+                                            </div>
+                                        </td>
+                                        <td class="py-2.5 px-3 text-xs font-medium text-[#5F6368]">
+                                            @photo.UploadedAt.ToLocalTime().ToString("MMM d, yyyy")
+                                        </td>
+                                        <td class="py-2.5 px-3 text-xs font-medium text-[#5F6368]">
+                                            @(photo.IsProcessed ? $"{photo.FaceCount} {(photo.FaceCount == 1 ? "face" : "faces")}" : "Indexing...")
+                                        </td>
+                                        <td class="py-2.5 px-3 text-xs font-medium text-[#5F6368]">
+                                            @QuotaService.FormatBytes(photo.FileSizeBytes)
+                                        </td>
+                                        <td class="py-2.5 pr-4 pl-2 text-right">
+                                            <div class="inline-flex items-center gap-2">
+                                                <a href="@FullDownloadUrl(photo.Id)"
+                                                   class="p-1.5 rounded-full hover:bg-[#EDF2FA]"
+                                                   title="Download">
+                                                    <img src="/img/figma/3a267.svg" alt="Download" width="15" height="15" />
+                                                </a>
+                                                @if (CanDeletePhoto(photo))
+                                                {
+                                                    <button type="button"
+                                                            @onclick="() => DeletePhotoAsync(photo)"
+                                                            class="text-xs font-medium text-[#D93025] hover:underline px-1.5">
+                                                        Delete
+                                                    </button>
+                                                }
+                                            </div>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                else
+                {
+                    <div class="relative z-10 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4 pb-10">
+                        @for (int i = 0; i < FilteredPhotos.Count; i++)
+                        {
+                            var index = i;
+                            var photo = FilteredPhotos[i];
+                            float? score = (_filterMode == FilterMode.PhotosOfYou && _matchScores.TryGetValue(photo.Id, out var s)) ? s : null;
+                            <PhotoCard @key="photo.Id"
+                                       Photo="photo"
+                                       ThumbUrl="@ThumbUrl(photo.Id)"
+                                       DownloadUrl="@FullDownloadUrl(photo.Id)"
+                                       IsSelected="@_selectedIds.Contains(photo.Id)"
+                                       AnySelected="@(_selectedIds.Count > 0)"
+                                       CanDelete="@CanDeletePhoto(photo)"
+                                       MatchScore="score"
+                                       OnSelect="(e) => HandlePhotoSelect(photo.Id, index, e)"
+                                       OnOpen="() => OpenLightboxAsync(photo)"
+                                       OnDelete="() => DeletePhotoAsync(photo)" />
+                        }
+                    </div>
+                }
+            </main>
+        </div>
+    </div>
+
+    @if (_dragOverlayVisible)
+    {
+        <div class="fixed inset-4 z-50 bg-[#1A73E8]/[0.08] border-2 border-dashed border-[#1A73E8] rounded-2xl flex items-center justify-center pointer-events-none">
+            <div class="bg-white rounded-2xl shadow-modal px-9 py-7 flex flex-col items-center gap-3 text-center">
+                <img src="/img/figma/1265b.svg" alt="" width="36" height="36" />
+                <p class="text-base font-semibold text-[#1F1F1F]">
+                    Drop photos to upload to @_album.Title
+                </p>
+                <div class="bg-[#E6F4EA] rounded-full px-3 py-1.5 flex items-center gap-1.5">
+                    <img src="/img/figma/8badf.svg" alt="" width="14" height="14" />
+                    <span class="text-xs font-medium text-[#1E8E3E]">
+                        @if (_isAuthenticated)
+                        {
+                            @($"Destination: Your Picme Storage ({QuotaService.FormatBytes(Math.Max(0, _userLimitBytes - _userUsedBytes))} free)")
+                        }
+                        else
+                        {
+                            @($"Guest Upload • Using {_hostName}'s Storage")
+                        }
+                    </span>
+                </div>
+            </div>
+        </div>
+    }
+
+    <UploadTray Items="_uploadItems" OnClose="() => _uploadItems.Clear()" />
+
+    <SelfieMatchModal IsOpen="_showSelfieModal"
+                      AlbumId="_album.Id"
+                      Token="@(AccessToken ?? _album.AccessToken)"
+                      UnlockProof="@_unlockProof"
+                      PhotoCount="_photos.Count"
+                      InteropModule="_interop"
+                      OnClose="() => _showSelfieModal = false"
+                      OnMatchCompleted="HandleSelfieMatchCompleted" />
+
+    <LightboxModal Photo="_lightboxPhoto"
+                   FullViewUrl="@(_lightboxPhoto is null ? "" : FullViewUrl(_lightboxPhoto.Id))"
+                   FullDownloadUrl="@(_lightboxPhoto is null ? "" : FullDownloadUrl(_lightboxPhoto.Id))"
+                   HasPrevious="HasLightboxPrevious"
+                   HasNext="HasLightboxNext"
+                   OnClose="CloseLightboxAsync"
+                   OnPrevious="LightboxPrev"
+                   OnNext="LightboxNext" />
+
+    <Toast Message="@_toastMessage" />
+}
+
+@code {
+    private enum FilterMode { All, PhotosOfYou, Contributor }
+    private sealed record ContributorInfo(string Name, string Initial, int Count, string ColorClass);
+    private sealed record GuestIdentityDto(string GuestId, string GuestName);
+
+    [Parameter] public string Slug { get; set; } = string.Empty;
+    [SupplyParameterFromQuery(Name = "t")] public string? AccessToken { get; set; }
+
+    private Album? _album;
+    private string _hostName = "Host";
+    private bool _loading = true;
+    private string? _accessErrorTitle;
+    private string? _accessError;
+
+    private bool _isAuthenticated;
+    private string? _currentUserId;
+    private string _currentDisplayName = "Member";
+    private bool _isOwner;
+    private bool _isMember;
+    private long _userUsedBytes;
+    private long _userLimitBytes = 2_147_483_648L;
+
+    private string _guestName = "Guest";
+    private bool _editingGuestName;
+    private string _guestNameDraft = string.Empty;
+
+    private bool _needsPin;
+    private string? _pinError;
+    private string? _unlockProof;
+
+    private List<PhotoItemDto> _photos = new();
+    private FilterMode _filterMode = FilterMode.All;
+    private string? _contributorFilter;
+    private string _search = string.Empty;
+    private string _sortOrder = "newest";
+    private bool _isListView;
+
+    private readonly HashSet<Guid> _selectedIds = new();
+    private int? _lastSelectedIndex;
+
+    private bool _hasSelfieScan;
+    private float _matchThreshold = 0.43f;
+    private Dictionary<Guid, float> _matchScores = new();
+
+    private bool _dragOverlayVisible;
+    private bool _showSelfieModal;
+    private PhotoItemDto? _lightboxPhoto;
+    private readonly List<UploadTray.UploadItemState> _uploadItems = new();
+    private string? _toastMessage;
+
+    private IJSObjectReference? _interop;
+    private DotNetObjectReference<AlbumWorkspace>? _selfRef;
+    private bool _interopInitialized;
+    private CancellationTokenSource? _pollCts;
+    private CancellationTokenSource? _toastCts;
+
+    private int ProcessedCount => _photos.Count(p => p.IsProcessed);
+    private bool AllIndexed => _photos.Count == 0 || ProcessedCount == _photos.Count;
+    private long TotalAlbumBytes => _photos.Sum(p => p.FileSizeBytes);
+    private int DaysLeft => _album is null ? 0 : Math.Max(0, (int)Math.Ceiling((_album.ExpiresAt - DateTime.UtcNow).TotalDays));
+    private string EffectiveToken => !string.IsNullOrEmpty(AccessToken) ? AccessToken! : (_album?.AccessToken ?? string.Empty);
+
+    private string LoginReturnUrl
+    {
+        get
+        {
+            var rel = Navigation.ToBaseRelativePath(Navigation.Uri);
+            return $"/account/login?returnUrl={Uri.EscapeDataString("/" + rel)}";
+        }
+    }
+
+    private string AllPhotosNavClass => _filterMode == FilterMode.All
+        ? "bg-[#E8F0FE] text-[#1A73E8] rounded-full px-3.5 py-2.5 flex items-center gap-2.5 w-full text-sm font-medium transition"
+        : "text-[#1F1F1F] hover:bg-[#F8FAFD] rounded-full px-3.5 py-2.5 flex items-center gap-2.5 w-full text-sm font-medium transition";
+
+    private string PhotosOfYouNavClass => _filterMode == FilterMode.PhotosOfYou
+        ? "bg-[#E8F0FE] text-[#1A73E8] rounded-full px-3.5 py-2.5 flex items-center gap-2.5 w-full text-sm font-medium transition"
+        : "text-[#1F1F1F] hover:bg-[#F8FAFD] rounded-full px-3.5 py-2.5 flex items-center gap-2.5 w-full text-sm font-medium transition";
+
+    private string GridToggleClass => !_isListView
+        ? "bg-[#E8F0FE] rounded-full px-3 py-1.5 transition"
+        : "rounded-full px-3 py-1.5 hover:bg-[#F8FAFD] transition";
+
+    private string ListToggleClass => _isListView
+        ? "bg-[#E8F0FE] rounded-full px-3 py-1.5 transition"
+        : "rounded-full px-3 py-1.5 hover:bg-[#F8FAFD] transition";
+
+    private string SubHeaderTitle => _filterMode switch
+    {
+        FilterMode.PhotosOfYou => "Photos of You",
+        FilterMode.Contributor when !string.IsNullOrEmpty(_contributorFilter) => $"Photos by {_contributorFilter}",
+        _ => "All Photos"
+    };
+
+    private List<ContributorInfo> Contributors
+    {
+        get
+        {
+            var palette = new[] { "bg-[#1A73E8]", "bg-[#1E8E3E]", "bg-[#E37400]", "bg-[#7B1FA2]" };
+            return _photos
+                .GroupBy(p => p.UploaderName, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(g => g.Count())
+                .Select((g, i) => new ContributorInfo(
+                    g.First().UploaderName,
+                    g.First().UploaderName.Length > 0 ? g.First().UploaderName[..1].ToUpperInvariant() : "G",
+                    g.Count(),
+                    palette[i % palette.Length]))
+                .ToList();
+        }
+    }
+
+    private List<PhotoItemDto> SelfieMatchedPhotos => _photos
+        .Where(p => _matchScores.TryGetValue(p.Id, out var score) && score >= _matchThreshold)
+        .OrderByDescending(p => _matchScores[p.Id])
+        .ToList();
+
+    private List<PhotoItemDto> FilteredPhotos
+    {
+        get
+        {
+            IEnumerable<PhotoItemDto> query = _filterMode switch
+            {
+                FilterMode.PhotosOfYou => _hasSelfieScan ? SelfieMatchedPhotos : Enumerable.Empty<PhotoItemDto>(),
+                FilterMode.Contributor when !string.IsNullOrEmpty(_contributorFilter) =>
+                    _photos.Where(p => string.Equals(p.UploaderName, _contributorFilter, StringComparison.OrdinalIgnoreCase)),
+                _ => _photos
+            };
+
+            if (!string.IsNullOrWhiteSpace(_search))
+            {
+                var q = _search.Trim();
+                query = query.Where(p =>
+                    p.OriginalFileName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    p.UploaderName.Contains(q, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (_filterMode != FilterMode.PhotosOfYou)
+            {
+                query = _sortOrder switch
+                {
+                    "oldest" => query.OrderBy(p => p.UploadedAt),
+                    "largest" => query.OrderByDescending(p => p.FileSizeBytes),
+                    _ => query.OrderByDescending(p => p.UploadedAt)
+                };
+            }
+
+            return query.ToList();
+        }
+    }
+
+    private bool AllVisibleSelected => FilteredPhotos.Count > 0 && FilteredPhotos.All(p => _selectedIds.Contains(p.Id));
+
+    private bool HasLightboxPrevious
+    {
+        get
+        {
+            if (_lightboxPhoto is null) return false;
+            var idx = FilteredPhotos.FindIndex(p => p.Id == _lightboxPhoto.Id);
+            return idx > 0;
+        }
+    }
+
+    private bool HasLightboxNext
+    {
+        get
+        {
+            if (_lightboxPhoto is null) return false;
+            var idx = FilteredPhotos.FindIndex(p => p.Id == _lightboxPhoto.Id);
+            return idx >= 0 && idx < FilteredPhotos.Count - 1;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        var auth = await AuthStateProvider.GetAuthenticationStateAsync();
+        _currentUserId = auth.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        _isAuthenticated = !string.IsNullOrEmpty(_currentUserId);
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _album = await db.Albums
+            .AsNoTracking()
+            .Include(a => a.OwnerUser)
+            .FirstOrDefaultAsync(a => a.Slug == Slug);
+
+        if (_album is null)
+        {
+            _accessErrorTitle = "Album Not Found";
+            _accessError = "This Picme outing album link is invalid or has been deleted by its host.";
+            _loading = false;
+            return;
+        }
+
+        if (_album.ExpiresAt <= DateTime.UtcNow)
+        {
+            _accessErrorTitle = "Album Expired";
+            _accessError = "This outing album reached its 30-day expiration date and its photos have been cleaned up.";
+            _loading = false;
+            return;
+        }
+
+        _hostName = _album.OwnerUser?.DisplayName ?? "Host";
+        _isOwner = _isAuthenticated && _album.OwnerUserId == _currentUserId;
+        _isMember = _isOwner;
+
+        if (_isAuthenticated && !_isMember)
+        {
+            _isMember = await db.AlbumMembers.AnyAsync(m => m.AlbumId == _album.Id && m.UserId == _currentUserId);
+        }
+
+        var tokenValid = AlbumAccessService.TokensMatch(_album.AccessToken, AccessToken);
+
+        if (!tokenValid && !_isMember)
+        {
+            _accessErrorTitle = "Access Denied";
+            _accessError = "Please open this album using the full invite link with its access token.";
+            _loading = false;
+            return;
+        }
+
+        if (_isAuthenticated && !_isMember && tokenValid)
+        {
+            await AlbumService.EnsureContributorMembershipAsync(_album.Id, _currentUserId!);
+            _isMember = true;
+        }
+
+        if (_isAuthenticated && !string.IsNullOrEmpty(_currentUserId))
+        {
+            var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == _currentUserId);
+            if (user is not null)
+            {
+                _currentDisplayName = user.DisplayName;
+                _userUsedBytes = user.StorageUsedBytes;
+                _userLimitBytes = user.StorageLimitBytes;
+            }
+        }
+
+        if (!string.IsNullOrEmpty(_album.PinHash) && !_isMember)
+        {
+            _needsPin = true;
+            _loading = false;
+            return;
+        }
+
+        await LoadPhotosAsync();
+        _loading = false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && _album is not null && string.IsNullOrEmpty(_accessError))
+        {
+            _interop = await JS.InvokeAsync<IJSObjectReference>("import", "./js/driveInterop.js");
+            _selfRef = DotNetObjectReference.Create(this);
+
+            var guest = await _interop.InvokeAsync<GuestIdentityDto>("getGuestIdentity");
+            _guestName = guest.GuestName;
+
+            if (_needsPin)
+            {
+                var cachedProof = await _interop.InvokeAsync<string?>("getUnlockProof", _album.Id);
+                if (AccessService.ValidateUnlockProof(_album.Id, cachedProof))
+                {
+                    _unlockProof = cachedProof;
+                    _needsPin = false;
+                    await LoadPhotosAsync();
+                    await InitializeWorkspaceInteropAsync();
+                    StateHasChanged();
+                }
+            }
+            else
+            {
+                await InitializeWorkspaceInteropAsync();
+            }
+        }
+    }
+
+    private async Task InitializeWorkspaceInteropAsync()
+    {
+        if (_interop is null || _selfRef is null || _album is null || _interopInitialized) return;
+        _interopInitialized = true;
+        await _interop.InvokeVoidAsync("init", _selfRef, _album.Id, EffectiveToken, _unlockProof ?? string.Empty, _guestName);
+        StartFacePollingIfNeeded();
+    }
+
+    private async Task LoadPhotosAsync()
+    {
+        if (_album is null) return;
+        _photos = await AlbumService.GetAlbumPhotosAsync(_album.Id);
+        if (_isAuthenticated && !string.IsNullOrEmpty(_currentUserId))
+        {
+            var (used, limit) = await QuotaService.GetQuotaAsync(_currentUserId);
+            _userUsedBytes = used;
+            _userLimitBytes = limit;
+        }
+        StartFacePollingIfNeeded();
+    }
+
+    private void StartFacePollingIfNeeded()
+    {
+        if (AllIndexed)
+        {
+            _pollCts?.Cancel();
+            return;
+        }
+        if (_pollCts is { IsCancellationRequested: false }) return;
+
+        _pollCts = new CancellationTokenSource();
+        var ct = _pollCts.Token;
+        _ = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+            try
+            {
+                while (await timer.WaitForNextTickAsync(ct))
+                {
+                    if (_album is null) break;
+                    var updated = await AlbumService.GetAlbumPhotosAsync(_album.Id, ct);
+                    await InvokeAsync(() =>
+                    {
+                        _photos = updated;
+                        StateHasChanged();
+                    });
+                    if (updated.All(p => p.IsProcessed))
+                        break;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // normal
+            }
+        }, ct);
+    }
+
+    private async Task HandlePinUnlockAsync(string pin)
+    {
+        if (_album is null) return;
+        _pinError = null;
+        if (!AlbumService.VerifyPin(_album, pin))
+        {
+            _pinError = "Incorrect 4-digit PIN. Please try again.";
+            return;
+        }
+
+        _unlockProof = AccessService.CreateUnlockProof(_album.Id);
+        if (_interop is not null)
+        {
+            await _interop.InvokeVoidAsync("setUnlockProof", _album.Id, _unlockProof);
+        }
+        _needsPin = false;
+        await LoadPhotosAsync();
+        await InitializeWorkspaceInteropAsync();
+    }
+
+    private string ThumbUrl(Guid photoId)
+    {
+        var qs = $"t={Uri.EscapeDataString(EffectiveToken)}";
+        if (!string.IsNullOrEmpty(_unlockProof))
+            qs += $"&u={Uri.EscapeDataString(_unlockProof)}";
+        return $"/api/photos/{photoId}/thumb?{qs}";
+    }
+
+    private string FullViewUrl(Guid photoId)
+    {
+        var qs = $"t={Uri.EscapeDataString(EffectiveToken)}";
+        if (!string.IsNullOrEmpty(_unlockProof))
+            qs += $"&u={Uri.EscapeDataString(_unlockProof)}";
+        return $"/api/photos/{photoId}/full?{qs}";
+    }
+
+    private string FullDownloadUrl(Guid photoId) => $"{FullViewUrl(photoId)}&download=1";
+
+    private bool CanDeletePhoto(PhotoItemDto photo)
+        => _isOwner || (_isAuthenticated && !string.IsNullOrEmpty(_currentUserId) && photo.UploaderUserId == _currentUserId);
+
+    private async Task PickFilesAsync()
+    {
+        if (_interop is not null)
+        {
+            await _interop.InvokeVoidAsync("pickFiles");
+        }
+    }
+
+    [JSInvokable]
+    public Task SetDragOverlay(bool visible)
+    {
+        _dragOverlayVisible = visible;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnUploadStatus(string id, string name, long size, string status, string message)
+    {
+        var existing = _uploadItems.FirstOrDefault(x => x.Id == id);
+        if (existing is null)
+        {
+            existing = new UploadTray.UploadItemState
+            {
+                Id = id,
+                FileName = name,
+                FileSize = size
+            };
+            _uploadItems.Add(existing);
+        }
+        existing.Status = status;
+        existing.Message = message;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task OnUploadsCompleted()
+    {
+        await LoadPhotosAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void SelectAllPhotosFilter()
+    {
+        _filterMode = FilterMode.All;
+        _contributorFilter = null;
+        _lastSelectedIndex = null;
+    }
+
+    private void SelectPhotosOfYouFilter()
+    {
+        if (!_hasSelfieScan)
+        {
+            _showSelfieModal = true;
+            return;
+        }
+        _filterMode = FilterMode.PhotosOfYou;
+        _contributorFilter = null;
+        _lastSelectedIndex = null;
+    }
+
+    private void SelectContributorFilter(string name)
+    {
+        _filterMode = FilterMode.Contributor;
+        _contributorFilter = name;
+        _lastSelectedIndex = null;
+    }
+
+    private void OnContributorDropdownChanged(ChangeEventArgs e)
+    {
+        var val = e.Value?.ToString();
+        if (string.IsNullOrWhiteSpace(val))
+            SelectAllPhotosFilter();
+        else
+            SelectContributorFilter(val);
+    }
+
+    private void HandlePhotoSelect(Guid photoId, int index, MouseEventArgs e)
+    {
+        var list = FilteredPhotos;
+        if (e.ShiftKey && _lastSelectedIndex.HasValue && _lastSelectedIndex.Value < list.Count)
+        {
+            var start = Math.Min(_lastSelectedIndex.Value, index);
+            var end = Math.Max(_lastSelectedIndex.Value, index);
+            for (int i = start; i <= end; i++)
+                _selectedIds.Add(list[i].Id);
+        }
+        else
+        {
+            if (!_selectedIds.Remove(photoId))
+                _selectedIds.Add(photoId);
+        }
+        _lastSelectedIndex = index;
+    }
+
+    private void SelectAllVisible()
+    {
+        foreach (var p in FilteredPhotos)
+            _selectedIds.Add(p.Id);
+    }
+
+    private void ClearSelection()
+    {
+        _selectedIds.Clear();
+        _lastSelectedIndex = null;
+    }
+
+    private void ToggleSelectAllFromCheckbox(ChangeEventArgs e)
+    {
+        if (e.Value is true)
+            SelectAllVisible();
+        else
+            ClearSelection();
+    }
+
+    private async Task DownloadSelectedZipAsync()
+    {
+        if (_interop is null || _album is null || _selectedIds.Count == 0) return;
+        var ids = _selectedIds.Select(x => x.ToString()).ToArray();
+        await _interop.InvokeVoidAsync("downloadZip", _album.Id, ids, EffectiveToken, _unlockProof ?? string.Empty);
+    }
+
+    private async Task DownloadAllFilteredZipAsync()
+    {
+        if (_interop is null || _album is null || FilteredPhotos.Count == 0) return;
+        var ids = FilteredPhotos.Select(p => p.Id.ToString()).ToArray();
+        await _interop.InvokeVoidAsync("downloadZip", _album.Id, ids, EffectiveToken, _unlockProof ?? string.Empty);
+    }
+
+    private async Task DeletePhotoAsync(PhotoItemDto photo)
+    {
+        if (!CanDeletePhoto(photo)) return;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var entity = await db.Photos.FirstOrDefaultAsync(p => p.Id == photo.Id);
+        if (entity is null) return;
+
+        db.Photos.Remove(entity);
+        await db.SaveChangesAsync();
+
+        Storage.DeleteOriginal(entity.StorageKey);
+        Storage.DeleteThumbnail(entity.ThumbnailKey);
+        await QuotaService.ReleaseAsync(entity.QuotaChargedUserId, entity.FileSizeBytes);
+
+        _selectedIds.Remove(photo.Id);
+        await LoadPhotosAsync();
+        await ShowToastAsync($"Deleted {photo.OriginalFileName} and refunded {QuotaService.FormatBytes(entity.FileSizeBytes)}.");
+    }
+
+    private void HandleSelfieMatchCompleted(List<SelfieMatchModal.SelfieMatchResult> results)
+    {
+        _showSelfieModal = false;
+        _hasSelfieScan = true;
+        _matchScores = results.ToDictionary(r => r.PhotoId, r => r.Score);
+        _matchThreshold = 0.43f;
+        _filterMode = FilterMode.PhotosOfYou;
+        ApplySelfieSelection();
+    }
+
+    private void OnThresholdChanged(ChangeEventArgs e)
+    {
+        if (float.TryParse(e.Value?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var val))
+        {
+            _matchThreshold = Math.Clamp(val, 0.36f, 0.55f);
+            ApplySelfieSelection();
+        }
+    }
+
+    private void ApplySelfieSelection()
+    {
+        _selectedIds.Clear();
+        foreach (var p in SelfieMatchedPhotos)
+            _selectedIds.Add(p.Id);
+        _lastSelectedIndex = null;
+    }
+
+    private async Task OpenLightboxAsync(PhotoItemDto photo)
+    {
+        _lightboxPhoto = photo;
+        if (_interop is not null && _selfRef is not null)
+        {
+            await _interop.InvokeVoidAsync("registerLightboxKeys", _selfRef);
+        }
+    }
+
+    private async Task CloseLightboxAsync()
+    {
+        _lightboxPhoto = null;
+        if (_interop is not null)
+        {
+            await _interop.InvokeVoidAsync("unregisterLightboxKeys");
+        }
+    }
+
+    private void LightboxPrev()
+    {
+        if (_lightboxPhoto is null) return;
+        var list = FilteredPhotos;
+        var idx = list.FindIndex(p => p.Id == _lightboxPhoto.Id);
+        if (idx > 0) _lightboxPhoto = list[idx - 1];
+    }
+
+    private void LightboxNext()
+    {
+        if (_lightboxPhoto is null) return;
+        var list = FilteredPhotos;
+        var idx = list.FindIndex(p => p.Id == _lightboxPhoto.Id);
+        if (idx >= 0 && idx < list.Count - 1) _lightboxPhoto = list[idx + 1];
+    }
+
+    [JSInvokable]
+    public async Task OnLightboxKey(string key)
+    {
+        if (_lightboxPhoto is null) return;
+        switch (key)
+        {
+            case "Escape":
+                await CloseLightboxAsync();
+                break;
+            case "ArrowLeft":
+                LightboxPrev();
+                break;
+            case "ArrowRight":
+                LightboxNext();
+                break;
+        }
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void StartEditGuestName()
+    {
+        _guestNameDraft = _guestName;
+        _editingGuestName = true;
+    }
+
+    private async Task OnGuestNameKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            await SaveGuestNameAsync();
+        else if (e.Key == "Escape")
+            _editingGuestName = false;
+    }
+
+    private async Task SaveGuestNameAsync()
+    {
+        _editingGuestName = false;
+        if (_interop is null) return;
+        _guestName = await _interop.InvokeAsync<string>("setGuestName", _guestNameDraft);
+        await _interop.InvokeVoidAsync("updateContext", EffectiveToken, _unlockProof ?? string.Empty, _guestName);
+    }
+
+    private async Task CopyInviteLinkAsync()
+    {
+        if (_album is null) return;
+        var url = $"{Navigation.BaseUri.TrimEnd('/')}/album/{Uri.EscapeDataString(_album.Slug)}?t={Uri.EscapeDataString(_album.AccessToken)}";
+        if (_interop is not null)
+        {
+            await _interop.InvokeAsync<bool>("copyText", url);
+        }
+        await ShowToastAsync($"Copied! Invite link ready: /album/{_album.Slug}");
+    }
+
+    private async Task ShowToastAsync(string message)
+    {
+        _toastCts?.Cancel();
+        _toastCts = new CancellationTokenSource();
+        var ct = _toastCts.Token;
+        _toastMessage = message;
+        StateHasChanged();
+
+        try
+        {
+            await Task.Delay(3200, ct);
+            _toastMessage = null;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (TaskCanceledException)
+        {
+            // replaced
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _pollCts?.Cancel();
+        _pollCts?.Dispose();
+        _toastCts?.Cancel();
+        _toastCts?.Dispose();
+
+        if (_interop is not null)
+        {
+            try
+            {
+                await _interop.InvokeVoidAsync("disposeWorkspace");
+                await _interop.DisposeAsync();
+            }
+            catch
+            {
+                // circuit already disconnected
+            }
+        }
+        _selfRef?.Dispose();
+    }
+}

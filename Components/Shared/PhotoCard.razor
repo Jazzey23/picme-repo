@@ -1,0 +1,146 @@
+<div class="@CardClasses rounded-xl p-2.5 flex flex-col gap-2 transition hover:shadow-float group relative">
+    <div class="flex items-center gap-1.5 w-full">
+        <span class="bg-[#EDF2FA] text-[#5F6368] text-xs font-medium px-1.5 py-0.5 rounded-md shrink-0 uppercase">
+            @ExtensionLabel
+        </span>
+        <span class="flex-1 text-[13px] leading-[18px] text-[#1F1F1F] truncate" title="@Photo.OriginalFileName">
+            @Photo.OriginalFileName
+        </span>
+        <div class="relative shrink-0">
+            <button type="button"
+                    @onclick="ToggleMenu"
+                    @onclick:stopPropagation="true"
+                    class="p-1 rounded-full hover:bg-[#EDF2FA] transition"
+                    aria-label="Photo options">
+                <img src="/img/figma/5c38f.svg" alt="" width="15" height="15" />
+            </button>
+            @if (_menuOpen)
+            {
+                <div class="absolute right-0 top-7 z-30 w-44 bg-white border border-[#E0E3E7] rounded-xl shadow-modal p-1.5 flex flex-col gap-0.5"
+                     @onclick:stopPropagation="true">
+                    <button type="button"
+                            @onclick="OpenFromMenu"
+                            class="w-full text-left px-3 py-2 rounded-lg text-[13px] text-[#1F1F1F] hover:bg-[#E8F0FE] hover:text-[#1A73E8] transition">
+                        Open Preview
+                    </button>
+                    <a href="@DownloadUrl"
+                       @onclick="CloseMenu"
+                       class="w-full text-left px-3 py-2 rounded-lg text-[13px] text-[#1F1F1F] hover:bg-[#E8F0FE] hover:text-[#1A73E8] transition block">
+                        Download Original
+                    </a>
+                    @if (CanDelete)
+                    {
+                        <button type="button"
+                                @onclick="DeleteFromMenu"
+                                class="w-full text-left px-3 py-2 rounded-lg text-[13px] text-[#D93025] hover:bg-red-50 transition">
+                            Delete Photo
+                        </button>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="relative h-[146px] w-full rounded-lg overflow-hidden bg-[#EDF2FA] cursor-pointer"
+         @onclick="HandleOpen">
+        <img src="@ThumbUrl"
+             alt="@Photo.OriginalFileName"
+             loading="lazy"
+             class="w-full h-full object-cover" />
+
+        <button type="button"
+                @onclick="HandleSelectClick"
+                @onclick:stopPropagation="true"
+                aria-label="Select photo"
+                class="@CheckboxClasses">
+            @if (IsSelected)
+            {
+                <img src="/img/figma/45472.svg" alt="" width="11" height="11" />
+            }
+        </button>
+
+        @if (MatchScore.HasValue)
+        {
+            <span class="absolute bottom-2 left-2 bg-black/55 text-white text-xs font-medium px-2 py-0.5 rounded-full">
+                @($"{Math.Round(MatchScore.Value * 100)}% match")
+            </span>
+        }
+    </div>
+
+    <div class="flex items-center gap-1.5 w-full">
+        <span class="bg-[#EDF2FA] text-[#5F6368] text-xs font-medium px-2 py-0.5 rounded-full truncate max-w-[60%]">
+            by @Photo.UploaderName
+        </span>
+        <span class="bg-white border border-[#E0E3E7] text-[#5F6368] text-xs font-medium px-2 py-0.5 rounded-full whitespace-nowrap">
+            @(Photo.IsProcessed ? $"{Photo.FaceCount} {(Photo.FaceCount == 1 ? "face" : "faces")}" : "Indexing...")
+        </span>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public PhotoItemDto Photo { get; set; } = default!;
+    [Parameter, EditorRequired] public string ThumbUrl { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string DownloadUrl { get; set; } = string.Empty;
+    [Parameter] public bool IsSelected { get; set; }
+    [Parameter] public bool AnySelected { get; set; }
+    [Parameter] public bool CanDelete { get; set; }
+    [Parameter] public float? MatchScore { get; set; }
+    [Parameter] public EventCallback<MouseEventArgs> OnSelect { get; set; }
+    [Parameter] public EventCallback OnOpen { get; set; }
+    [Parameter] public EventCallback OnDelete { get; set; }
+
+    private bool _menuOpen;
+
+    private string CardClasses => IsSelected
+        ? "bg-[#E8F0FE] ring-2 ring-[#1A73E8]"
+        : "bg-white border border-[#E0E3E7]";
+
+    private string CheckboxClasses
+    {
+        get
+        {
+            if (IsSelected)
+                return "absolute top-2 left-2 size-[22px] rounded-full bg-[#1A73E8] flex items-center justify-center shadow-float transition";
+
+            return AnySelected
+                ? "absolute top-2 left-2 size-[22px] rounded-full bg-white/95 border-[1.5px] border-[#1A73E8] flex items-center justify-center transition opacity-100"
+                : "absolute top-2 left-2 size-[22px] rounded-full bg-white/95 border-[1.5px] border-[#1A73E8] flex items-center justify-center transition opacity-0 group-hover:opacity-100";
+        }
+    }
+
+    private string ExtensionLabel
+    {
+        get
+        {
+            var ext = Path.GetExtension(Photo.OriginalFileName).TrimStart('.');
+            return string.IsNullOrEmpty(ext) ? "IMG" : ext.ToUpperInvariant();
+        }
+    }
+
+    private void ToggleMenu() => _menuOpen = !_menuOpen;
+    private void CloseMenu() => _menuOpen = false;
+
+    private async Task HandleSelectClick(MouseEventArgs e)
+    {
+        _menuOpen = false;
+        await OnSelect.InvokeAsync(e);
+    }
+
+    private async Task HandleOpen()
+    {
+        _menuOpen = false;
+        await OnOpen.InvokeAsync();
+    }
+
+    private async Task OpenFromMenu()
+    {
+        _menuOpen = false;
+        await OnOpen.InvokeAsync();
+    }
+
+    private async Task DeleteFromMenu()
+    {
+        _menuOpen = false;
+        await OnDelete.InvokeAsync();
+    }
+}

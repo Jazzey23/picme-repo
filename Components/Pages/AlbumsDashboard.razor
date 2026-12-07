@@ -1,0 +1,397 @@
+@page "/albums"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject AlbumService AlbumService
+@inject QuotaService QuotaService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<PageTitle>Album Hub — Picme</PageTitle>
+
+<div class="h-screen overflow-hidden flex bg-[#F8FAFD]">
+    <aside class="w-64 shrink-0 bg-white border-r border-[#E0E3E7] hidden md:flex flex-col gap-5 pb-5 pt-[18px] px-4">
+        <a href="/" class="inline-flex items-center">
+            <PicmeLogo Size="28" />
+        </a>
+
+        <button type="button"
+                @onclick="() => _showNewModal = true"
+                class="bg-white border border-[#E0E3E7] rounded-full pl-[18px] pr-5 py-[11px] shadow-float hover:shadow-md flex items-center gap-2 self-start text-sm font-medium text-[#1F1F1F] transition">
+            <img src="/img/figma/850b8.svg" alt="" width="18" height="18" />
+            <span>New Album</span>
+        </button>
+
+        <nav class="flex flex-col gap-1 w-full">
+            <button type="button"
+                    @onclick="() => SetTab(false)"
+                    class="@MyAlbumsNavClass">
+                <img src="/img/figma/b79a8.svg" alt="" width="18" height="18" class="shrink-0" />
+                <span class="flex-1 text-left">My Albums</span>
+                <span class="text-xs font-medium">@OwnedAlbums.Count</span>
+            </button>
+
+            <button type="button"
+                    @onclick="() => SetTab(true)"
+                    class="@SharedNavClass">
+                <img src="/img/figma/4ec28.svg" alt="" width="18" height="18" class="shrink-0" />
+                <span class="flex-1 text-left">Shared with Me</span>
+                <span class="text-xs font-medium">@SharedAlbums.Count</span>
+            </button>
+        </nav>
+
+        <div class="flex-1"></div>
+
+        <StorageMeter UsedBytes="_usedBytes" LimitBytes="_limitBytes" />
+    </aside>
+
+    <div class="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        <header class="h-16 bg-white border-b border-[#E0E3E7] px-5 md:px-7 flex items-center justify-between gap-4 shrink-0">
+            <div class="flex items-center gap-3 shrink-0">
+                <h1 class="text-[20px] leading-[28px] font-medium text-[#1F1F1F]">
+                    @(_showShared ? "Shared with Me" : "My Albums")
+                </h1>
+                <button type="button"
+                        @onclick="() => _showNewModal = true"
+                        class="md:hidden bg-[#1A73E8] text-white rounded-full px-3 py-1.5 text-xs font-medium">
+                    + New
+                </button>
+            </div>
+
+            <div class="bg-[#EDF2FA] rounded-full h-10 px-4 flex items-center gap-2.5 flex-1 max-w-[440px]">
+                <img src="/img/figma/8f3b1.svg" alt="" width="18" height="18" class="shrink-0" />
+                <input type="search"
+                       @bind="_search"
+                       @bind:event="oninput"
+                       placeholder="Search your albums or shared trips..."
+                       class="w-full bg-transparent text-[13px] text-[#1F1F1F] placeholder:text-[#5F6368] focus:outline-none" />
+            </div>
+
+            <div class="bg-[#F8FAFD] border border-[#E0E3E7] rounded-full pl-1.5 pr-3.5 py-1 flex items-center gap-2 shrink-0">
+                <span class="size-[26px] rounded-full bg-[#1A73E8] text-white text-xs font-medium flex items-center justify-center">
+                    @AvatarInitial
+                </span>
+                <span class="text-sm font-medium text-[#1F1F1F] hidden sm:inline">@_displayName</span>
+                <form action="/account/logout" method="post" class="inline">
+                    <AntiforgeryToken />
+                    <button type="submit" class="text-xs font-medium text-[#5F6368] hover:text-[#1F1F1F] transition">
+                        • Sign Out
+                    </button>
+                </form>
+            </div>
+        </header>
+
+        <div class="md:hidden bg-white border-b border-[#E0E3E7] px-4 py-2 flex items-center gap-2">
+            <button type="button" @onclick="() => SetTab(false)" class="@MyAlbumsMobileClass">My Albums (@OwnedAlbums.Count)</button>
+            <button type="button" @onclick="() => SetTab(true)" class="@SharedMobileClass">Shared (@SharedAlbums.Count)</button>
+        </div>
+
+        <main class="flex-1 overflow-y-auto p-6 md:p-7 relative" @onclick="CloseAllMenus">
+            <AmbientGradientShapes Variant="workspace" />
+
+            @if (_loading)
+            {
+                <div class="relative z-10 text-sm text-[#5F6368]">Loading your albums...</div>
+            }
+            else if (FilteredAlbums.Count == 0)
+            {
+                <div class="relative z-10 max-w-md mx-auto mt-16 bg-white border border-[#E0E3E7] rounded-2xl p-8 text-center shadow-float flex flex-col items-center gap-3">
+                    <div class="size-12 rounded-full bg-[#EDF2FA] flex items-center justify-center">
+                        <img src="/img/figma/b79a8.svg" alt="" width="22" height="22" />
+                    </div>
+                    <h2 class="text-base font-semibold text-[#1F1F1F]">
+                        @(_showShared ? "No shared albums yet" : "Create your first outing album")
+                    </h2>
+                    <p class="text-[13px] text-[#5F6368]">
+                        @(_showShared
+                            ? "When friends share a Picme album invite link with you while signed in, it appears here."
+                            : "Create a shared outing album and invite friends to drop photos with zero registration.")
+                    </p>
+                    @if (!_showShared)
+                    {
+                        <button type="button"
+                                @onclick="() => _showNewModal = true"
+                                class="mt-2 bg-[#1A73E8] hover:bg-[#1557B0] text-white rounded-full px-5 py-2.5 text-sm font-medium transition">
+                            + New Album
+                        </button>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="relative z-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                    @foreach (var album in FilteredAlbums)
+                    {
+                        var daysLeft = Math.Max(0, (int)Math.Ceiling((album.ExpiresAt - DateTime.UtcNow).TotalDays));
+                        var albumUrl = $"/album/{Uri.EscapeDataString(album.Slug)}?t={Uri.EscapeDataString(album.AccessToken)}";
+                        <div @key="album.Id"
+                             class="bg-white border border-[#E0E3E7] hover:border-[#1A73E8]/50 rounded-xl p-3 pb-3.5 flex flex-col gap-3 transition hover:shadow-float relative">
+                            <a href="@albumUrl" class="block h-[174px] rounded-lg overflow-hidden flex gap-1 bg-[#EDF2FA]">
+                                @if (album.PreviewPhotoIds.Count > 0)
+                                {
+                                    <div class="flex-1 h-full overflow-hidden">
+                                        <img src="@($"/api/photos/{album.PreviewPhotoIds[0]}/thumb?t={Uri.EscapeDataString(album.AccessToken)}")"
+                                             alt="@album.Title"
+                                             class="w-full h-full object-cover" />
+                                    </div>
+                                    <div class="w-[116px] h-full flex flex-col gap-1 shrink-0">
+                                        @if (album.PreviewPhotoIds.Count > 1)
+                                        {
+                                            <img src="@($"/api/photos/{album.PreviewPhotoIds[1]}/thumb?t={Uri.EscapeDataString(album.AccessToken)}")"
+                                                 alt=""
+                                                 class="w-full flex-1 min-h-0 object-cover" />
+                                        }
+                                        else
+                                        {
+                                            <div class="flex-1 w-full bg-gradient-to-br from-[#3DB06D] to-[#8BD0F5]"></div>
+                                        }
+                                        @if (album.PreviewPhotoIds.Count > 2)
+                                        {
+                                            <img src="@($"/api/photos/{album.PreviewPhotoIds[2]}/thumb?t={Uri.EscapeDataString(album.AccessToken)}")"
+                                                 alt=""
+                                                 class="w-full flex-1 min-h-0 object-cover" />
+                                        }
+                                        else
+                                        {
+                                            <div class="flex-1 w-full bg-gradient-to-br from-[#FAAD3E] to-[#E36B2C]"></div>
+                                        }
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="flex-1 h-full bg-gradient-to-br from-[#4BB3F2] to-[#F5D69E]"></div>
+                                    <div class="w-[116px] h-full flex flex-col gap-1 shrink-0">
+                                        <div class="flex-1 w-full bg-gradient-to-br from-[#3DB06D] to-[#8BD0F5]"></div>
+                                        <div class="flex-1 w-full bg-gradient-to-br from-[#FAAD3E] to-[#E36B2C]"></div>
+                                    </div>
+                                }
+                            </a>
+
+                            <div class="flex items-center gap-2">
+                                <a href="@albumUrl" class="flex-1 text-base font-semibold text-[#1F1F1F] hover:text-[#1A73E8] truncate">
+                                    @album.Title
+                                </a>
+                                <div class="relative shrink-0" @onclick:stopPropagation="true">
+                                    <button type="button"
+                                            @onclick="() => ToggleMenu(album.Id)"
+                                            class="p-1.5 rounded-full hover:bg-[#EDF2FA] transition"
+                                            aria-label="Album options">
+                                        <img src="/img/figma/fc8a9.svg" alt="" width="16" height="16" />
+                                    </button>
+
+                                    @if (_openMenuAlbumId == album.Id)
+                                    {
+                                        <div class="absolute right-0 top-8 z-30 w-48 bg-white border border-[#E0E3E7] rounded-xl shadow-modal p-1.5 flex flex-col gap-0.5">
+                                            <button type="button"
+                                                    @onclick="() => CopyInviteLinkAsync(album)"
+                                                    class="w-full text-left px-3 py-2 rounded-lg text-[13px] text-[#1A73E8] bg-[#E8F0FE]/60 hover:bg-[#E8F0FE] transition">
+                                                Copy Invite Link
+                                            </button>
+                                            @if (album.Role == MemberRole.Owner)
+                                            {
+                                                <button type="button"
+                                                        @onclick="() => DeleteAlbumAsync(album)"
+                                                        class="w-full text-left px-3 py-2 rounded-lg text-[13px] text-[#D93025] hover:bg-red-50 transition">
+                                                    Delete Album
+                                                </button>
+                                            }
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+
+                            <div class="flex items-center gap-2 flex-wrap">
+                                @if (album.Role == MemberRole.Owner)
+                                {
+                                    <span class="bg-[#E8F0FE] text-[#1A73E8] text-xs font-medium px-2.5 py-0.5 rounded-full">
+                                        Owner
+                                    </span>
+                                }
+                                else
+                                {
+                                    <span class="bg-[#EDF2FA] text-[#5F6368] text-xs font-medium px-2.5 py-0.5 rounded-full">
+                                        Invited • Host: @album.OwnerDisplayName
+                                    </span>
+                                }
+                                <span class="text-xs font-medium text-[#5F6368]">
+                                    @album.PhotoCount @(album.PhotoCount == 1 ? "photo" : "photos") • Expires in @daysLeft @(daysLeft == 1 ? "day" : "days")
+                                </span>
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+        </main>
+    </div>
+</div>
+
+<NewAlbumModal IsOpen="_showNewModal"
+               OnClose="() => _showNewModal = false"
+               OnCreate="CreateAlbumAsync" />
+
+<Toast Message="@_toastMessage" />
+
+@code {
+    private string _userId = string.Empty;
+    private string _displayName = "Member";
+    private long _usedBytes;
+    private long _limitBytes = 2_147_483_648L;
+    private List<AlbumCardDto> _albums = new();
+    private bool _loading = true;
+    private bool _showShared;
+    private string _search = string.Empty;
+    private bool _showNewModal;
+    private Guid? _openMenuAlbumId;
+    private string? _toastMessage;
+    private IJSObjectReference? _interop;
+    private CancellationTokenSource? _toastCts;
+
+    private List<AlbumCardDto> OwnedAlbums => _albums.Where(a => a.Role == MemberRole.Owner).ToList();
+    private List<AlbumCardDto> SharedAlbums => _albums.Where(a => a.Role != MemberRole.Owner).ToList();
+
+    private List<AlbumCardDto> FilteredAlbums
+    {
+        get
+        {
+            var source = _showShared ? SharedAlbums : OwnedAlbums;
+            if (string.IsNullOrWhiteSpace(_search)) return source;
+            var q = _search.Trim();
+            return source.Where(a =>
+                a.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                a.OwnerDisplayName.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+    }
+
+    private string AvatarInitial => string.IsNullOrWhiteSpace(_displayName) ? "P" : _displayName[..1].ToUpperInvariant();
+
+    private string MyAlbumsNavClass => !_showShared
+        ? "bg-[#E8F0FE] text-[#1A73E8] rounded-full px-3.5 py-2.5 flex items-center gap-2.5 w-full text-sm font-medium transition"
+        : "text-[#1F1F1F] hover:bg-[#F8FAFD] rounded-full px-3.5 py-2.5 flex items-center gap-2.5 w-full text-sm font-medium transition";
+
+    private string SharedNavClass => _showShared
+        ? "bg-[#E8F0FE] text-[#1A73E8] rounded-full px-3.5 py-2.5 flex items-center gap-2.5 w-full text-sm font-medium transition"
+        : "text-[#1F1F1F] hover:bg-[#F8FAFD] rounded-full px-3.5 py-2.5 flex items-center gap-2.5 w-full text-sm font-medium transition";
+
+    private string MyAlbumsMobileClass => !_showShared
+        ? "bg-[#E8F0FE] text-[#1A73E8] rounded-full px-3 py-1.5 text-xs font-medium"
+        : "text-[#5F6368] rounded-full px-3 py-1.5 text-xs font-medium";
+
+    private string SharedMobileClass => _showShared
+        ? "bg-[#E8F0FE] text-[#1A73E8] rounded-full px-3 py-1.5 text-xs font-medium"
+        : "text-[#5F6368] rounded-full px-3 py-1.5 text-xs font-medium";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var auth = await AuthStateProvider.GetAuthenticationStateAsync();
+        _userId = auth.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? string.Empty;
+        if (!string.IsNullOrEmpty(_userId))
+        {
+            await LoadDataAsync();
+        }
+        _loading = false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _interop = await JS.InvokeAsync<IJSObjectReference>("import", "./js/driveInterop.js");
+        }
+    }
+
+    private async Task LoadDataAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var user = await db.Users.FindAsync(_userId);
+        if (user is not null)
+        {
+            _displayName = user.DisplayName;
+            _usedBytes = user.StorageUsedBytes;
+            _limitBytes = user.StorageLimitBytes;
+        }
+        _albums = await AlbumService.GetUserAlbumsAsync(_userId);
+    }
+
+    private void SetTab(bool shared)
+    {
+        _showShared = shared;
+        _openMenuAlbumId = null;
+    }
+
+    private void ToggleMenu(Guid albumId)
+    {
+        _openMenuAlbumId = _openMenuAlbumId == albumId ? null : albumId;
+    }
+
+    private void CloseAllMenus() => _openMenuAlbumId = null;
+
+    private async Task<(bool Ok, string? Error)> CreateAlbumAsync(string title, string? pin)
+    {
+        try
+        {
+            var album = await AlbumService.CreateAlbumAsync(_userId, title, pin);
+            _showNewModal = false;
+            var url = $"/album/{Uri.EscapeDataString(album.Slug)}?t={Uri.EscapeDataString(album.AccessToken)}";
+            Navigation.NavigateTo(url);
+            return (true, null);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
+    private async Task CopyInviteLinkAsync(AlbumCardDto album)
+    {
+        _openMenuAlbumId = null;
+        var inviteUrl = $"{Navigation.BaseUri.TrimEnd('/')}/album/{Uri.EscapeDataString(album.Slug)}?t={Uri.EscapeDataString(album.AccessToken)}";
+        if (_interop is not null)
+        {
+            await _interop.InvokeAsync<bool>("copyText", inviteUrl);
+        }
+        await ShowToastAsync($"Copied! Invite link ready: /album/{album.Slug}");
+    }
+
+    private async Task DeleteAlbumAsync(AlbumCardDto album)
+    {
+        _openMenuAlbumId = null;
+        var deleted = await AlbumService.DeleteAlbumAsync(album.Id, _userId);
+        if (deleted)
+        {
+            await LoadDataAsync();
+            await ShowToastAsync($"Deleted \"{album.Title}\" and refunded storage.");
+        }
+    }
+
+    private async Task ShowToastAsync(string message)
+    {
+        _toastCts?.Cancel();
+        _toastCts = new CancellationTokenSource();
+        var token = _toastCts.Token;
+        _toastMessage = message;
+        StateHasChanged();
+
+        try
+        {
+            await Task.Delay(3200, token);
+            _toastMessage = null;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (TaskCanceledException)
+        {
+            // replaced
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _toastCts?.Cancel();
+        _toastCts?.Dispose();
+        if (_interop is not null)
+        {
+            try { await _interop.DisposeAsync(); } catch { }
+        }
+    }
+}

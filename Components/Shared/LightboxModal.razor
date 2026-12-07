@@ -1,0 +1,113 @@
+@if (Photo is not null)
+{
+    <div class="fixed inset-0 z-50 bg-[#0F1115]/95 flex flex-col">
+        <div class="h-16 bg-[#0F1214]/60 px-6 flex items-center gap-3.5 shrink-0">
+            <button type="button"
+                    @onclick="OnClose"
+                    class="bg-white/10 hover:bg-white/20 text-white rounded-full pl-2.5 pr-3.5 py-1.5 flex items-center gap-2 text-sm font-medium transition">
+                <img src="/img/figma/2084f.svg" alt="" width="18" height="18" />
+                <span>Back</span>
+            </button>
+
+            <span class="text-base font-semibold text-white truncate">@Photo.OriginalFileName</span>
+
+            <div class="flex-1"></div>
+
+            <a href="@FullDownloadUrl"
+               class="bg-[#1A73E8] hover:bg-[#1557B0] text-white rounded-full px-4 py-2 flex items-center gap-1.5 text-sm font-medium transition shrink-0">
+                <img src="/img/figma/70300.svg" alt="" width="15" height="15" />
+                <span>Download</span>
+            </a>
+
+            <button type="button"
+                    @onclick="ToggleInfo"
+                    class="@InfoButtonClasses">
+                <img src="/img/figma/48e3d.svg" alt="" width="16" height="16" />
+                <span>Info (i)</span>
+            </button>
+        </div>
+
+        <div class="flex-1 flex min-h-0 overflow-hidden">
+            <div class="flex-1 flex items-center justify-center gap-4 md:gap-7 px-4 md:px-8 relative min-w-0">
+                <button type="button"
+                        disabled="@(!HasPrevious)"
+                        @onclick="OnPrevious"
+                        aria-label="Previous photo"
+                        class="size-11 rounded-full bg-white/15 hover:bg-white/25 disabled:opacity-30 flex items-center justify-center shrink-0 transition">
+                    <img src="/img/figma/4f5b5.svg" alt="" width="20" height="20" />
+                </button>
+
+                <div class="flex-1 h-full flex items-center justify-center p-2 min-w-0">
+                    <img src="@FullViewUrl"
+                         alt="@Photo.OriginalFileName"
+                         class="max-h-[82vh] max-w-full rounded-xl object-contain shadow-modal" />
+                </div>
+
+                <button type="button"
+                        disabled="@(!HasNext)"
+                        @onclick="OnNext"
+                        aria-label="Next photo"
+                        class="size-11 rounded-full bg-white/15 hover:bg-white/25 disabled:opacity-30 flex items-center justify-center shrink-0 transition">
+                    <img src="/img/figma/1ebe8.svg" alt="" width="20" height="20" />
+                </button>
+            </div>
+
+            @if (_showInfo)
+            {
+                <aside class="w-80 bg-white border-l border-[#E0E3E7] p-6 flex flex-col gap-4 overflow-y-auto shrink-0">
+                    <h3 class="text-[20px] leading-[28px] font-medium text-[#1F1F1F]">File Details</h3>
+
+                    <div class="flex flex-col gap-0.5">
+                        <span class="text-xs font-medium text-[#5F6368]">Uploaded by</span>
+                        <span class="text-sm font-medium text-[#1F1F1F]">@Photo.UploaderName</span>
+                    </div>
+
+                    <div class="flex flex-col gap-0.5">
+                        <span class="text-xs font-medium text-[#5F6368]">Storage Quota Charged</span>
+                        <span class="@QuotaTextClass text-sm font-medium">@Photo.QuotaChargedLabel</span>
+                    </div>
+
+                    <div class="flex flex-col gap-0.5">
+                        <span class="text-xs font-medium text-[#5F6368]">Uploaded on</span>
+                        <span class="text-sm font-medium text-[#1F1F1F]">@Photo.UploadedAt.ToLocalTime().ToString("MMM d, yyyy • h:mm tt")</span>
+                    </div>
+
+                    <div class="flex flex-col gap-0.5">
+                        <span class="text-xs font-medium text-[#5F6368]">File Size</span>
+                        <span class="text-sm font-medium text-[#1F1F1F]">@QuotaService.FormatBytes(Photo.FileSizeBytes)</span>
+                    </div>
+
+                    <div class="flex flex-col gap-0.5">
+                        <span class="text-xs font-medium text-[#5F6368]">Detected Faces</span>
+                        <span class="text-sm font-medium text-[#1F1F1F]">
+                            @(Photo.IsProcessed ? $"{Photo.FaceCount} {(Photo.FaceCount == 1 ? "face" : "faces")} indexed" : "Face indexing in progress...")
+                        </span>
+                    </div>
+                </aside>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public PhotoItemDto? Photo { get; set; }
+    [Parameter] public string FullViewUrl { get; set; } = string.Empty;
+    [Parameter] public string FullDownloadUrl { get; set; } = string.Empty;
+    [Parameter] public bool HasPrevious { get; set; }
+    [Parameter] public bool HasNext { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnPrevious { get; set; }
+    [Parameter] public EventCallback OnNext { get; set; }
+
+    private bool _showInfo = true;
+
+    private string InfoButtonClasses => _showInfo
+        ? "bg-[#E8F0FE] text-[#1A73E8] rounded-full px-4 py-2 flex items-center gap-1.5 text-sm font-medium transition shrink-0"
+        : "bg-white/10 hover:bg-white/20 text-white rounded-full px-4 py-2 flex items-center gap-1.5 text-sm font-medium transition shrink-0";
+
+    private string QuotaTextClass => Photo?.UploaderUserId is not null
+        ? "text-[#1E8E3E]"
+        : "text-[#5F6368]";
+
+    private void ToggleInfo() => _showInfo = !_showInfo;
+}
