@@ -33,45 +33,67 @@ public sealed class FaceRecognitionService : IDisposable
 
     public async Task<List<(float[] Embedding, float Confidence)>> ExtractAsync(Stream imageStream, CancellationToken ct = default)
     {
-        if (imageStream.CanSeek) imageStream.Position = 0;
-        using var image = await Image.LoadAsync<Rgb24>(imageStream, ct);
-
-        image.Mutate(x =>
-        {
-            x.AutoOrient();
-            if (image.Width > 1280 || image.Height > 1280)
-            {
-                x.Resize(new ResizeOptions
-                {
-                    Mode = ResizeMode.Max,
-                    Size = new Size(1280, 1280)
-                });
-            }
-        });
-
-        await _lock.WaitAsync(ct);
+        MemoryStream? buffered = null;
         try
         {
-            EnsureInitialized();
-            var faces = _detector!.DetectFaces(image);
-            var results = new List<(float[] Embedding, float Confidence)>(faces.Count);
-
-            foreach (var face in faces)
+            Stream workingStream = imageStream;
+            if (!imageStream.CanSeek)
             {
-                if (face.Landmarks is null || face.Landmarks.Count == 0)
-                    continue;
-
-                using var aligned = image.Clone();
-                _embeddings!.AlignFaceUsingLandmarks(aligned, face.Landmarks);
-                var embedding = _embeddings.GenerateEmbedding(aligned);
-                results.Add((embedding, face.Confidence ?? 0f));
+                buffered = new MemoryStream();
+                await imageStream.CopyToAsync(buffered, ct);
+                buffered.Position = 0;
+                workingStream = buffered;
+            }
+            else
+            {
+                workingStream.Position = 0;
             }
 
-            return results;
+            await ImageSafety.EnsureValidDimensionsAsync(workingStream, ct);
+            using var image = await Image.LoadAsync<Rgb24>(workingStream, ct);
+
+            image.Mutate(x =>
+            {
+                x.AutoOrient();
+                if (image.Width > 1280 || image.Height > 1280)
+                {
+                    x.Resize(new ResizeOptions
+                    {
+                        Mode = ResizeMode.Max,
+                        Size = new Size(1280, 1280)
+                    });
+                }
+            });
+
+            await _lock.WaitAsync(ct);
+            try
+            {
+                EnsureInitialized();
+                var faces = _detector!.DetectFaces(image);
+                var results = new List<(float[] Embedding, float Confidence)>(faces.Count);
+
+                foreach (var face in faces)
+                {
+                    if (face.Landmarks is null || face.Landmarks.Count == 0)
+                        continue;
+
+                    using var aligned = image.Clone();
+                    _embeddings!.AlignFaceUsingLandmarks(aligned, face.Landmarks);
+                    var embedding = _embeddings.GenerateEmbedding(aligned);
+                    results.Add((embedding, face.Confidence ?? 0f));
+                }
+
+                return results;
+            }
+            finally
+            {
+                _lock.Release();
+            }
         }
         finally
         {
-            _lock.Release();
+            if (buffered is not null)
+                await buffered.DisposeAsync();
         }
     }
 

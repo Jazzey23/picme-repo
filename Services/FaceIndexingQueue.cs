@@ -10,10 +10,11 @@ public interface IFaceIndexingQueue
 
 public sealed class FaceIndexingQueue : IFaceIndexingQueue
 {
-    private readonly Channel<Guid> _channel = Channel.CreateUnbounded<Guid>(new UnboundedChannelOptions
+    private readonly Channel<Guid> _channel = Channel.CreateBounded<Guid>(new BoundedChannelOptions(10_000)
     {
         SingleReader = true,
-        SingleWriter = false
+        SingleWriter = false,
+        FullMode = BoundedChannelFullMode.Wait
     });
 
     public ValueTask EnqueueAsync(Guid photoId, CancellationToken ct = default)

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -6,6 +7,13 @@ using Microsoft.EntityFrameworkCore;
 using Picme.Data;
 
 namespace Picme.Services;
+
+public enum PinVerifyStatus
+{
+    Success,
+    InvalidPin,
+    RateLimited
+}
 
 public sealed record AlbumAccessResult(
     bool Allowed,
@@ -18,13 +26,106 @@ public sealed record AlbumAccessResult(
 
 public sealed class AlbumAccessService
 {
-    private readonly IDbContextFactory<AppDbContext> _dbFactory;
-    private readonly IDataProtector _unlockProtector;
+    private static readonly TimeSpan PinAttemptWindow = TimeSpan.FromMinutes(5);
+    private const int MaxClientAttempts = 5;
+    private const int MaxAlbumAttempts = 20;
+    private const int MaxTrackedBuckets = 4096;
 
-    public AlbumAccessService(IDbContextFactory<AppDbContext> dbFactory, IDataProtectionProvider dataProtection)
+    private readonly IDbContextFactory<AppDbContext> _dbFactory;
+    private readonly AlbumService _albumService;
+    private readonly IDataProtector _unlockProtector;
+    private readonly ConcurrentDictionary<string, AttemptBucket> _pinAttempts = new(StringComparer.Ordinal);
+
+    public AlbumAccessService(
+        IDbContextFactory<AppDbContext> dbFactory,
+        AlbumService albumService,
+        IDataProtectionProvider dataProtection)
     {
         _dbFactory = dbFactory;
+        _albumService = albumService;
         _unlockProtector = dataProtection.CreateProtector("Picme.AlbumUnlock");
+    }
+
+    public PinVerifyStatus TryVerifyPin(Album album, string pin, string clientKey)
+    {
+        if (string.IsNullOrEmpty(album.PinHash))
+            return PinVerifyStatus.Success;
+
+        var now = DateTime.UtcNow;
+        var normalizedClient = string.IsNullOrWhiteSpace(clientKey) ? "anonymous" : clientKey;
+        var clientBucketKey = $"c:{album.Id:N}:{normalizedClient}";
+        var albumBucketKey = $"a:{album.Id:N}";
+
+        if (IsLimitExceeded(clientBucketKey, MaxClientAttempts, now) ||
+            IsLimitExceeded(albumBucketKey, MaxAlbumAttempts, now))
+        {
+            return PinVerifyStatus.RateLimited;
+        }
+
+        if (_albumService.VerifyPin(album, pin))
+        {
+            _pinAttempts.TryRemove(clientBucketKey, out _);
+            return PinVerifyStatus.Success;
+        }
+
+        RecordFailedAttempt(clientBucketKey, now);
+        RecordFailedAttempt(albumBucketKey, now);
+        PruneExpiredBucketsIfNeeded(now);
+        return PinVerifyStatus.InvalidPin;
+    }
+
+    private bool IsLimitExceeded(string key, int limit, DateTime now)
+    {
+        if (!_pinAttempts.TryGetValue(key, out var bucket))
+            return false;
+
+        lock (bucket.Sync)
+        {
+            PruneBucket(bucket, now);
+            return bucket.Timestamps.Count >= limit;
+        }
+    }
+
+    private void RecordFailedAttempt(string key, DateTime now)
+    {
+        var bucket = _pinAttempts.GetOrAdd(key, static _ => new AttemptBucket());
+        lock (bucket.Sync)
+        {
+            PruneBucket(bucket, now);
+            bucket.Timestamps.Add(now);
+        }
+    }
+
+    private static void PruneBucket(AttemptBucket bucket, DateTime now)
+    {
+        var cutoff = now - PinAttemptWindow;
+        bucket.Timestamps.RemoveAll(t => t < cutoff);
+    }
+
+    private void PruneExpiredBucketsIfNeeded(DateTime now)
+    {
+        if (_pinAttempts.Count <= MaxTrackedBuckets)
+            return;
+
+        foreach (var kvp in _pinAttempts)
+        {
+            bool empty;
+            lock (kvp.Value.Sync)
+            {
+                PruneBucket(kvp.Value, now);
+                empty = kvp.Value.Timestamps.Count == 0;
+            }
+            if (empty)
+            {
+                _pinAttempts.TryRemove(kvp.Key, out _);
+            }
+        }
+    }
+
+    private sealed class AttemptBucket
+    {
+        public object Sync { get; } = new();
+        public List<DateTime> Timestamps { get; } = new();
     }
 
     public string CreateUnlockProof(Guid albumId)

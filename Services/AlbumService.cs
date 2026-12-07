@@ -41,13 +41,19 @@ public sealed partial class AlbumService
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
     private readonly IStorageService _storage;
     private readonly QuotaService _quota;
+    private readonly ILogger<AlbumService> _logger;
     private readonly PasswordHasher<Album> _pinHasher = new();
 
-    public AlbumService(IDbContextFactory<AppDbContext> dbFactory, IStorageService storage, QuotaService quota)
+    public AlbumService(
+        IDbContextFactory<AppDbContext> dbFactory,
+        IStorageService storage,
+        QuotaService quota,
+        ILogger<AlbumService> logger)
     {
         _dbFactory = dbFactory;
         _storage = storage;
         _quota = quota;
+        _logger = logger;
     }
 
     public async Task<Album> CreateAlbumAsync(string ownerUserId, string title, string? pin, CancellationToken ct = default)
@@ -183,6 +189,56 @@ public sealed partial class AlbumService
         return true;
     }
 
+    public sealed record DeletePhotoResult(bool Deleted, bool NotFound, bool Forbidden, long RefundedBytes, string? FileName);
+
+    public async Task<DeletePhotoResult> DeletePhotoAsync(
+        Guid albumId,
+        Guid photoId,
+        string? requestingUserId,
+        bool isAlbumOwner,
+        CancellationToken ct = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        var photo = await db.Photos.FirstOrDefaultAsync(p => p.Id == photoId && p.AlbumId == albumId, ct);
+        if (photo is null)
+            return new DeletePhotoResult(false, true, false, 0, null);
+
+        var canDelete = isAlbumOwner || (!string.IsNullOrEmpty(requestingUserId) && photo.UploaderUserId == requestingUserId);
+        if (!canDelete)
+            return new DeletePhotoResult(false, false, true, 0, null);
+
+        var storageKey = photo.StorageKey;
+        var thumbKey = photo.ThumbnailKey;
+        var chargedUserId = photo.QuotaChargedUserId;
+        var fileSizeBytes = photo.FileSizeBytes;
+        var originalFileName = photo.OriginalFileName;
+
+        db.Photos.Remove(photo);
+        await db.SaveChangesAsync(ct);
+
+        try
+        {
+            await _storage.DeleteOriginalAsync(storageKey, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to delete original photo blob {StorageKey} for photo {PhotoId}", storageKey, photoId);
+        }
+
+        try
+        {
+            await _storage.DeleteThumbnailAsync(thumbKey, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to delete thumbnail blob {ThumbnailKey} for photo {PhotoId}", thumbKey, photoId);
+        }
+
+        await _quota.ReleaseAsync(chargedUserId, fileSizeBytes, CancellationToken.None);
+
+        return new DeletePhotoResult(true, false, false, fileSizeBytes, originalFileName);
+    }
+
     public async Task DeleteAlbumInternalAsync(AppDbContext db, Album album, CancellationToken ct = default)
     {
         var photos = await db.Photos
@@ -195,14 +251,36 @@ public sealed partial class AlbumService
 
         foreach (var p in photos)
         {
-            _storage.DeleteOriginal(p.StorageKey);
-            _storage.DeleteThumbnail(p.ThumbnailKey);
+            try
+            {
+                await _storage.DeleteOriginalAsync(p.StorageKey, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to delete original blob {StorageKey} during album {AlbumId} cleanup", p.StorageKey, album.Id);
+            }
+
+            try
+            {
+                await _storage.DeleteThumbnailAsync(p.ThumbnailKey, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to delete thumbnail blob {ThumbnailKey} during album {AlbumId} cleanup", p.ThumbnailKey, album.Id);
+            }
         }
 
         foreach (var g in photos.GroupBy(p => p.QuotaChargedUserId))
         {
             var total = g.Sum(x => x.FileSizeBytes);
-            await _quota.ReleaseAsync(g.Key, total, ct);
+            try
+            {
+                await _quota.ReleaseAsync(g.Key, total, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to release {Bytes} bytes of quota for user {UserId} during album {AlbumId} cleanup", total, g.Key, album.Id);
+            }
         }
     }
 

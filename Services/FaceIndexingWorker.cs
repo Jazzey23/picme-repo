@@ -80,17 +80,17 @@ public sealed class FaceIndexingWorker : BackgroundService
         var photo = await db.Photos.FirstOrDefaultAsync(p => p.Id == photoId, ct);
         if (photo is null || photo.IsProcessed) return;
 
-        if (!_storage.OriginalExists(photo.StorageKey))
-        {
-            photo.FaceCount = 0;
-            photo.IsProcessed = true;
-            await db.SaveChangesAsync(ct);
-            return;
-        }
-
         List<(float[] Embedding, float Confidence)> extracted;
-        await using (var stream = _storage.OpenOriginalRead(photo.StorageKey))
+        await using (var stream = await _storage.OpenOriginalReadAsync(photo.StorageKey, ct))
         {
+            if (stream is null)
+            {
+                photo.FaceCount = 0;
+                photo.IsProcessed = true;
+                await db.SaveChangesAsync(ct);
+                return;
+            }
+
             extracted = await _faceService.ExtractAsync(stream, ct);
         }
 

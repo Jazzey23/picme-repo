@@ -45,6 +45,7 @@ public static class ImageFallbackConverter
             if (sourceStream.CanSeek)
                 sourceStream.Position = 0;
 
+            await ImageSafety.EnsureValidDimensionsAsync(sourceStream, ct);
             using var image = await Image.LoadAsync(sourceStream, ct);
             image.Mutate(x => x.AutoOrient());
 
@@ -135,6 +136,7 @@ public static class ImageFallbackConverter
         try
         {
             using var embeddedStream = new MemoryStream(rawBytes, jpegSlice.Offset, jpegSlice.Length, writable: false);
+            await ImageSafety.EnsureValidDimensionsAsync(embeddedStream, ct);
             using var image = await Image.LoadAsync(embeddedStream, ct);
 
             var hasEmbeddedOrientation = image.Metadata.ExifProfile?.TryGetValue(ExifTag.Orientation, out var embeddedOrient) == true
@@ -366,15 +368,7 @@ public static class ImageFallbackConverter
                 (data[i + 3] == 0xE0 || data[i + 3] == 0xE1 || data[i + 3] == 0xDB || data[i + 3] == 0xC0))
             {
                 var start = i;
-                var end = -1;
-                for (var j = start + 4; j < data.Length - 1; j++)
-                {
-                    if (data[j] == 0xFF && data[j + 1] == 0xD9)
-                    {
-                        end = j + 2;
-                        break;
-                    }
-                }
+                var end = FindJpegEnd(data, start);
 
                 if (end > start)
                 {
@@ -389,6 +383,85 @@ public static class ImageFallbackConverter
         }
 
         return bestSlice.Length > 0;
+    }
+
+    private static int FindJpegEnd(byte[] data, int start)
+    {
+        if (start < 0 || start + 4 > data.Length || data[start] != 0xFF || data[start + 1] != 0xD8)
+            return -1;
+
+        var pos = start + 2;
+        while (pos < data.Length)
+        {
+            if (data[pos] != 0xFF)
+                return -1;
+
+            while (pos < data.Length && data[pos] == 0xFF)
+                pos++;
+
+            if (pos >= data.Length)
+                return -1;
+
+            var marker = data[pos++];
+            if (marker == 0xD9)
+                return pos;
+
+            if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7))
+                continue;
+
+            if (marker == 0x00 || marker == 0xD8)
+                return -1;
+
+            if (pos + 2 > data.Length)
+                return -1;
+
+            var segLen = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(pos, 2));
+            if (segLen < 2 || pos + segLen > data.Length)
+                return -1;
+
+            pos += segLen;
+
+            if (marker == 0xDA)
+            {
+                while (pos < data.Length - 1)
+                {
+                    if (data[pos] != 0xFF)
+                    {
+                        pos++;
+                        continue;
+                    }
+
+                    var ffStart = pos;
+                    var nextPos = pos + 1;
+                    while (nextPos < data.Length && data[nextPos] == 0xFF)
+                        nextPos++;
+
+                    if (nextPos >= data.Length)
+                        return -1;
+
+                    var nextByte = data[nextPos];
+                    if (nextByte == 0x00 && nextPos == ffStart + 1)
+                    {
+                        pos = nextPos + 1;
+                        continue;
+                    }
+
+                    if (nextByte >= 0xD0 && nextByte <= 0xD7)
+                    {
+                        pos = nextPos + 1;
+                        continue;
+                    }
+
+                    pos = nextPos - 1;
+                    break;
+                }
+
+                if (pos >= data.Length - 1)
+                    return -1;
+            }
+        }
+
+        return -1;
     }
 
     private static ushort ReadUInt16(byte[] data, int offset, bool littleEndian)
