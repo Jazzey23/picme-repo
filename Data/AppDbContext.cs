@@ -1,9 +1,10 @@
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
 namespace Picme.Data;
 
-public class AppDbContext : IdentityDbContext<ApplicationUser>
+public class AppDbContext : IdentityDbContext<ApplicationUser>, IDataProtectionKeyContext
 {
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
     {
@@ -13,9 +14,11 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<AlbumMember> AlbumMembers => Set<AlbumMember>();
     public DbSet<Photo> Photos => Set<Photo>();
     public DbSet<PhotoFace> PhotoFaces => Set<PhotoFace>();
+    public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
+        builder.HasDefaultSchema(DatabaseConnectionHelper.SchemaName);
         base.OnModelCreating(builder);
 
         builder.Entity<ApplicationUser>(e =>
