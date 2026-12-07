@@ -1,0 +1,14 @@
+.git
+.gitignore
+.vs
+bin/
+obj/
+node_modules/
+App_Data/
+*.db
+*.db-shm
+*.db-wal
+*.user
+.env
+.env.*
+docker-compose.yml
