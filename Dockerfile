@@ -13,7 +13,9 @@ COPY Picme.csproj ./
 RUN dotnet restore Picme.csproj
 COPY . ./
 COPY --from=css-build /src/wwwroot/css/app.css ./wwwroot/css/app.css
-RUN dotnet publish Picme.csproj -c Release -o /app/publish --no-restore
+RUN dotnet publish Picme.csproj -c Release -o /app/publish --no-restore \
+    && test -f /app/publish/wwwroot/_framework/blazor.web.js \
+    && grep -q 'blazor\.web\.' /app/publish/Picme.staticwebassets.endpoints.json
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 RUN apt-get update \

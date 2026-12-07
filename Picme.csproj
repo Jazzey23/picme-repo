@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
+    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
     <DefaultItemExcludes>$(DefaultItemExcludes);node_modules/**;App_Data/**</DefaultItemExcludes>
     <UserSecretsId>81d9f1d4-1149-45a9-8825-d2618ff49552</UserSecretsId>
   </PropertyGroup>
