@@ -101,11 +101,17 @@
             Input.Email.Trim(),
             Input.Password,
             isPersistent: true,
-            lockoutOnFailure: false);
+            lockoutOnFailure: true);
 
         if (result.Succeeded)
         {
             Navigation.NavigateTo(SafeReturnUrl, forceLoad: true);
+            return;
+        }
+
+        if (result.IsLockedOut)
+        {
+            _errorMessage = "Account temporarily locked due to too many failed attempts. Please try again in 15 minutes.";
             return;
         }
 

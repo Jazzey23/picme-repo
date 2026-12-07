@@ -3,7 +3,6 @@
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject AlbumService AlbumService
 @inject AlbumAccessService AccessService
-@inject IStorageService Storage
 @inject QuotaService QuotaService
 @inject AuthenticationStateProvider AuthStateProvider
 @inject NavigationManager Navigation
@@ -248,7 +247,7 @@ else if (_album is not null)
                         <div class="flex-1"></div>
 
                         <div class="flex items-center gap-2.5">
-                            <span class="text-xs font-medium text-[#5F6368]">Strict</span>
+                            <span class="text-xs font-medium text-[#5F6368]">Broad</span>
                             <input type="range"
                                    min="0.36"
                                    max="0.55"
@@ -257,7 +256,7 @@ else if (_album is not null)
                                    @oninput="OnThresholdChanged"
                                    aria-label="Match sensitivity"
                                    class="w-40 accent-[#1A73E8] cursor-pointer" />
-                            <span class="text-xs font-medium text-[#5F6368]">Broad</span>
+                            <span class="text-xs font-medium text-[#5F6368]">Strict</span>
                             <span class="bg-[#E8F0FE] text-[#1A73E8] rounded-full px-2 py-0.5 text-xs font-medium">
                                 @($"{Math.Round(_matchThreshold * 100)}%")
                             </span>
@@ -554,6 +553,7 @@ else if (_album is not null)
     private long _userUsedBytes;
     private long _userLimitBytes = 2_147_483_648L;
 
+    private string? _guestId;
     private string _guestName = "Guest";
     private bool _editingGuestName;
     private string _guestNameDraft = string.Empty;
@@ -561,6 +561,7 @@ else if (_album is not null)
     private bool _needsPin;
     private string? _pinError;
     private string? _unlockProof;
+    private readonly string _pinClientKey = Guid.NewGuid().ToString("N");
 
     private List<PhotoItemDto> _photos = new();
     private FilterMode _filterMode = FilterMode.All;
@@ -585,6 +586,11 @@ else if (_album is not null)
     private IJSObjectReference? _interop;
     private DotNetObjectReference<AlbumWorkspace>? _selfRef;
     private bool _interopInitialized;
+    private bool _hasLoadedOnce;
+    private string? _loadedSlug;
+    private string? _loadedAccessToken;
+    private bool _needsPostLoadInterop;
+    private readonly object _pollLock = new();
     private CancellationTokenSource? _pollCts;
     private CancellationTokenSource? _toastCts;
 
@@ -704,8 +710,47 @@ else if (_album is not null)
         }
     }
 
-    protected override async Task OnInitializedAsync()
+    protected override async Task OnParametersSetAsync()
     {
+        if (_hasLoadedOnce &&
+            string.Equals(_loadedSlug, Slug, StringComparison.Ordinal) &&
+            string.Equals(_loadedAccessToken, AccessToken, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _hasLoadedOnce = true;
+        _loadedSlug = Slug;
+        _loadedAccessToken = AccessToken;
+
+        StopFacePolling();
+        _loading = true;
+        _album = null;
+        _hostName = "Host";
+        _accessErrorTitle = null;
+        _accessError = null;
+        _isOwner = false;
+        _isMember = false;
+        _needsPin = false;
+        _pinError = null;
+        _unlockProof = null;
+        _photos = new();
+        _filterMode = FilterMode.All;
+        _contributorFilter = null;
+        _search = string.Empty;
+        _sortOrder = "newest";
+        _selectedIds.Clear();
+        _lastSelectedIndex = null;
+        _hasSelfieScan = false;
+        _matchThreshold = 0.43f;
+        _matchScores = new();
+        _dragOverlayVisible = false;
+        _showSelfieModal = false;
+        _lightboxPhoto = null;
+        _uploadItems.Clear();
+        _interopInitialized = false;
+        _needsPostLoadInterop = true;
+
         var auth = await AuthStateProvider.GetAuthenticationStateAsync();
         _currentUserId = auth.User.FindFirstValue(ClaimTypes.NameIdentifier);
         _isAuthenticated = !string.IsNullOrEmpty(_currentUserId);
@@ -751,7 +796,9 @@ else if (_album is not null)
             return;
         }
 
-        if (_isAuthenticated && !_isMember && tokenValid)
+        var requiresPin = !string.IsNullOrEmpty(_album.PinHash) && !_isMember;
+
+        if (_isAuthenticated && !_isMember && tokenValid && !requiresPin)
         {
             await AlbumService.EnsureContributorMembershipAsync(_album.Id, _currentUserId!);
             _isMember = true;
@@ -768,7 +815,7 @@ else if (_album is not null)
             }
         }
 
-        if (!string.IsNullOrEmpty(_album.PinHash) && !_isMember)
+        if (requiresPin)
         {
             _needsPin = true;
             _loading = false;
@@ -781,30 +828,54 @@ else if (_album is not null)
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender && _album is not null && string.IsNullOrEmpty(_accessError))
+        if (!firstRender && !_needsPostLoadInterop)
+            return;
+
+        _needsPostLoadInterop = false;
+
+        if (_album is null || !string.IsNullOrEmpty(_accessError))
+        {
+            if (_interop is not null)
+            {
+                await _interop.InvokeVoidAsync("disposeWorkspace");
+            }
+            return;
+        }
+
+        if (_interop is null)
         {
             _interop = await JS.InvokeAsync<IJSObjectReference>("import", "./js/driveInterop.js");
             _selfRef = DotNetObjectReference.Create(this);
 
             var guest = await _interop.InvokeAsync<GuestIdentityDto>("getGuestIdentity");
+            _guestId = guest.GuestId;
             _guestName = guest.GuestName;
+        }
+        else
+        {
+            await _interop.InvokeVoidAsync("disposeWorkspace");
+        }
 
-            if (_needsPin)
+        if (_needsPin)
+        {
+            var cachedProof = await _interop.InvokeAsync<string?>("getUnlockProof", _album.Id);
+            if (AccessService.ValidateUnlockProof(_album.Id, cachedProof))
             {
-                var cachedProof = await _interop.InvokeAsync<string?>("getUnlockProof", _album.Id);
-                if (AccessService.ValidateUnlockProof(_album.Id, cachedProof))
+                if (_isAuthenticated && !_isMember && !string.IsNullOrEmpty(_currentUserId))
                 {
-                    _unlockProof = cachedProof;
-                    _needsPin = false;
-                    await LoadPhotosAsync();
-                    await InitializeWorkspaceInteropAsync();
-                    StateHasChanged();
+                    await AlbumService.EnsureContributorMembershipAsync(_album.Id, _currentUserId);
+                    _isMember = true;
                 }
-            }
-            else
-            {
+                _unlockProof = cachedProof;
+                _needsPin = false;
+                await LoadPhotosAsync();
                 await InitializeWorkspaceInteropAsync();
+                StateHasChanged();
             }
+        }
+        else
+        {
+            await InitializeWorkspaceInteropAsync();
         }
     }
 
@@ -829,17 +900,49 @@ else if (_album is not null)
         StartFacePollingIfNeeded();
     }
 
+    private void StopFacePolling()
+    {
+        CancellationTokenSource? oldCts;
+        lock (_pollLock)
+        {
+            oldCts = _pollCts;
+            _pollCts = null;
+        }
+
+        if (oldCts is not null)
+        {
+            try
+            {
+                oldCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // already disposed by polling task
+            }
+        }
+    }
+
     private void StartFacePollingIfNeeded()
     {
         if (AllIndexed)
         {
-            _pollCts?.Cancel();
+            StopFacePolling();
             return;
         }
-        if (_pollCts is { IsCancellationRequested: false }) return;
 
-        _pollCts = new CancellationTokenSource();
-        var ct = _pollCts.Token;
+        var albumId = _album?.Id;
+        if (!albumId.HasValue) return;
+
+        CancellationTokenSource cts;
+        lock (_pollLock)
+        {
+            if (_pollCts is { IsCancellationRequested: false }) return;
+            cts = new CancellationTokenSource();
+            _pollCts = cts;
+        }
+
+        var ct = cts.Token;
+        var targetAlbumId = albumId.Value;
         _ = Task.Run(async () =>
         {
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
@@ -847,10 +950,11 @@ else if (_album is not null)
             {
                 while (await timer.WaitForNextTickAsync(ct))
                 {
-                    if (_album is null) break;
-                    var updated = await AlbumService.GetAlbumPhotosAsync(_album.Id, ct);
+                    if (_album is null || _album.Id != targetAlbumId) break;
+                    var updated = await AlbumService.GetAlbumPhotosAsync(targetAlbumId, ct);
                     await InvokeAsync(() =>
                     {
+                        if (_album is null || _album.Id != targetAlbumId) return;
                         _photos = updated;
                         StateHasChanged();
                     });
@@ -862,17 +966,48 @@ else if (_album is not null)
             {
                 // normal
             }
-        }, ct);
+            catch (Exception)
+            {
+                // allow subsequent uploads or renders to restart polling
+            }
+            finally
+            {
+                lock (_pollLock)
+                {
+                    if (ReferenceEquals(_pollCts, cts))
+                    {
+                        _pollCts = null;
+                    }
+                }
+                cts.Dispose();
+            }
+        }, CancellationToken.None);
     }
 
     private async Task HandlePinUnlockAsync(string pin)
     {
         if (_album is null) return;
         _pinError = null;
-        if (!AlbumService.VerifyPin(_album, pin))
+        var clientKey = !string.IsNullOrEmpty(_currentUserId)
+            ? $"user:{_currentUserId}"
+            : $"guest:{(!string.IsNullOrEmpty(_guestId) ? _guestId : _pinClientKey)}";
+
+        var status = AccessService.TryVerifyPin(_album, pin, clientKey);
+        if (status == PinVerifyStatus.RateLimited)
+        {
+            _pinError = "Too many incorrect PIN attempts. Please wait 5 minutes and try again.";
+            return;
+        }
+        if (status == PinVerifyStatus.InvalidPin)
         {
             _pinError = "Incorrect 4-digit PIN. Please try again.";
             return;
+        }
+
+        if (_isAuthenticated && !_isMember && !string.IsNullOrEmpty(_currentUserId))
+        {
+            await AlbumService.EnsureContributorMembershipAsync(_album.Id, _currentUserId);
+            _isMember = true;
         }
 
         _unlockProof = AccessService.CreateUnlockProof(_album.Id);
@@ -1036,21 +1171,13 @@ else if (_album is not null)
 
     private async Task DeletePhotoAsync(PhotoItemDto photo)
     {
-        if (!CanDeletePhoto(photo)) return;
-        await using var db = await DbFactory.CreateDbContextAsync();
-        var entity = await db.Photos.FirstOrDefaultAsync(p => p.Id == photo.Id);
-        if (entity is null) return;
-
-        db.Photos.Remove(entity);
-        await db.SaveChangesAsync();
-
-        Storage.DeleteOriginal(entity.StorageKey);
-        Storage.DeleteThumbnail(entity.ThumbnailKey);
-        await QuotaService.ReleaseAsync(entity.QuotaChargedUserId, entity.FileSizeBytes);
+        if (_album is null || !CanDeletePhoto(photo)) return;
+        var result = await AlbumService.DeletePhotoAsync(_album.Id, photo.Id, _currentUserId, _isOwner);
+        if (!result.Deleted) return;
 
         _selectedIds.Remove(photo.Id);
         await LoadPhotosAsync();
-        await ShowToastAsync($"Deleted {photo.OriginalFileName} and refunded {QuotaService.FormatBytes(entity.FileSizeBytes)}.");
+        await ShowToastAsync($"Deleted {photo.OriginalFileName} and refunded {QuotaService.FormatBytes(result.RefundedBytes)}.");
     }
 
     private void HandleSelfieMatchCompleted(List<SelfieMatchModal.SelfieMatchResult> results)
@@ -1168,8 +1295,13 @@ else if (_album is not null)
 
     private async Task ShowToastAsync(string message)
     {
-        _toastCts?.Cancel();
+        var prev = _toastCts;
         _toastCts = new CancellationTokenSource();
+        if (prev is not null)
+        {
+            prev.Cancel();
+            prev.Dispose();
+        }
         var ct = _toastCts.Token;
         _toastMessage = message;
         StateHasChanged();
@@ -1188,8 +1320,7 @@ else if (_album is not null)
 
     public async ValueTask DisposeAsync()
     {
-        _pollCts?.Cancel();
-        _pollCts?.Dispose();
+        StopFacePolling();
         _toastCts?.Cancel();
         _toastCts?.Dispose();
 

@@ -14,8 +14,23 @@ let state = {
   queue: [],
   activeCount: 0,
   uploadSeq: 0,
-  batchErrors: 0
+  batchErrors: 0,
+  sessionId: 0,
+  abortControllers: new Set()
 };
+
+function clearActiveUploads() {
+  state.sessionId++;
+  state.queue.length = 0;
+  for (const controller of state.abortControllers) {
+    try {
+      controller.abort();
+    } catch {
+      // ignore
+    }
+  }
+  state.abortControllers.clear();
+}
 
 function ensureGuestId() {
   let id = localStorage.getItem('picme_guest_id');
@@ -80,6 +95,8 @@ export async function copyText(text) {
 }
 
 export function init(dotnetRef, albumId, token, unlock, guestName) {
+  clearActiveUploads();
+  state.dragCounter = 0;
   state.dotnetRef = dotnetRef;
   state.albumId = albumId;
   state.token = token || '';
@@ -155,7 +172,11 @@ export function updateContext(token, unlock, guestName) {
 }
 
 export function disposeWorkspace() {
+  clearActiveUploads();
   state.dotnetRef = null;
+  state.albumId = null;
+  state.token = null;
+  state.unlock = null;
   state.dragCounter = 0;
   stopCamera();
   unregisterLightboxKeys();
@@ -176,9 +197,18 @@ function hasFiles(e) {
 function enqueueFiles(files) {
   if (!state.albumId || !state.dotnetRef) return;
 
+  const sessionSnapshot = {
+    albumId: state.albumId,
+    token: state.token,
+    unlock: state.unlock,
+    guestId: state.guestId || ensureGuestId(),
+    guestName: state.guestName || 'Guest',
+    sessionId: state.sessionId
+  };
+
   for (const file of files) {
     const id = `u_${++state.uploadSeq}`;
-    state.queue.push({ id, file });
+    state.queue.push({ id, file, ...sessionSnapshot });
     state.dotnetRef.invokeMethodAsync('OnUploadStatus', id, file.name, file.size, 'queued', '').catch(() => {});
   }
   pumpQueue();
@@ -187,12 +217,15 @@ function enqueueFiles(files) {
 function pumpQueue() {
   while (state.activeCount < 3 && state.queue.length > 0) {
     const item = state.queue.shift();
+    if (!item || item.sessionId !== state.sessionId) {
+      continue;
+    }
     state.activeCount++;
     uploadSingle(item).finally(() => {
       state.activeCount--;
       if (state.queue.length > 0) {
         pumpQueue();
-      } else if (state.activeCount === 0 && state.dotnetRef) {
+      } else if (item.sessionId === state.sessionId && state.activeCount === 0 && state.dotnetRef) {
         state.dotnetRef.invokeMethodAsync('OnUploadsCompleted').catch(() => {});
       }
     });
@@ -257,42 +290,54 @@ export async function convertFileToJpegFallback(file, quality = 0.92) {
   return new File([blob], toJpegFileName(file.name), { type: 'image/jpeg' });
 }
 
-async function postPhotoFile(file, headers) {
+async function postPhotoFile(file, item, headers, signal) {
   const formData = new FormData();
   formData.append('files', file, file.name);
-  formData.append('guestId', state.guestId || ensureGuestId());
-  formData.append('guestName', state.guestName || 'Guest');
+  formData.append('guestId', item.guestId);
+  formData.append('guestName', item.guestName);
 
-  return await fetch(`/api/albums/${state.albumId}/photos`, {
+  return await fetch(`/api/albums/${item.albumId}/photos`, {
     method: 'POST',
     headers,
-    body: formData
+    body: formData,
+    signal
   });
 }
 
 async function uploadSingle(item) {
-  const { id, file } = item;
+  const { id, file, sessionId } = item;
+  if (sessionId !== state.sessionId) return;
+
   if (state.dotnetRef) {
     await state.dotnetRef.invokeMethodAsync('OnUploadStatus', id, file.name, file.size, 'uploading', '').catch(() => {});
   }
 
-  const headers = {};
-  if (state.token) headers['X-Album-Token'] = state.token;
-  if (state.unlock) headers['X-Album-Unlock'] = state.unlock;
+  const headers = {
+    'X-Requested-With': 'XMLHttpRequest'
+  };
+  if (item.token) headers['X-Album-Token'] = item.token;
+  if (item.unlock) headers['X-Album-Unlock'] = item.unlock;
+
+  const controller = new AbortController();
+  state.abortControllers.add(controller);
 
   try {
     let activeFile = file;
-    let resp = await postPhotoFile(activeFile, headers);
+    let resp = await postPhotoFile(activeFile, item, headers, controller.signal);
 
     // Client-side fallback: if server rejects an unsupported format (e.g. AVIF, SVG, HEIC),
     // convert to generic JPEG in the browser and retry once.
     if (resp.status === 415) {
+      if (sessionId !== state.sessionId || controller.signal.aborted) return;
       const converted = await convertFileToJpegFallback(activeFile);
+      if (sessionId !== state.sessionId || controller.signal.aborted) return;
       if (converted) {
         activeFile = converted;
-        resp = await postPhotoFile(activeFile, headers);
+        resp = await postPhotoFile(activeFile, item, headers, controller.signal);
       }
     }
+
+    if (sessionId !== state.sessionId || controller.signal.aborted) return;
 
     if (resp.ok) {
       if (state.dotnetRef) {
@@ -314,13 +359,16 @@ async function uploadSingle(item) {
       // keep default message
     }
 
-    if (state.dotnetRef) {
+    if (sessionId === state.sessionId && !controller.signal.aborted && state.dotnetRef) {
       await state.dotnetRef.invokeMethodAsync('OnUploadStatus', id, file.name, file.size, statusKey, message).catch(() => {});
     }
   } catch (err) {
+    if (sessionId !== state.sessionId || controller.signal.aborted) return;
     if (state.dotnetRef) {
       await state.dotnetRef.invokeMethodAsync('OnUploadStatus', id, file.name, file.size, 'error', err?.message || 'Network error').catch(() => {});
     }
+  } finally {
+    state.abortControllers.delete(controller);
   }
 }
 
@@ -414,7 +462,9 @@ async function postSelfieBlob(blob, filename, albumId, token, unlock, allowFallb
   const formData = new FormData();
   formData.append('selfie', blob, filename);
 
-  const headers = {};
+  const headers = {
+    'X-Requested-With': 'XMLHttpRequest'
+  };
   if (token) headers['X-Album-Token'] = token;
   if (unlock) headers['X-Album-Unlock'] = unlock;
 
