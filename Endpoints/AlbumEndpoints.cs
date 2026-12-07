@@ -49,7 +49,8 @@ public static class AlbumEndpoints
             {
                 return Results.BadRequest(new { error = ex.Message });
             }
-        }).RequireAuthorization();
+        }).RequireAuthorization()
+          .AddEndpointFilter<SameOriginEndpointFilter>();
 
         group.MapDelete("/{id:guid}", async (
             Guid id,
@@ -62,7 +63,8 @@ public static class AlbumEndpoints
 
             var deleted = await albumService.DeleteAlbumAsync(id, userId, ct);
             return deleted ? Results.NoContent() : Results.NotFound();
-        }).RequireAuthorization();
+        }).RequireAuthorization()
+          .AddEndpointFilter<SameOriginEndpointFilter>();
 
         group.MapPost("/{id:guid}/unlock", async (
             Guid id,
@@ -89,11 +91,25 @@ public static class AlbumEndpoints
             if (!isMember && !AlbumAccessService.TokensMatch(album.AccessToken, token))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
 
-            if (!albumService.VerifyPin(album, request.Pin ?? string.Empty))
+            var clientKey = !string.IsNullOrEmpty(userId)
+                ? $"user:{userId}"
+                : $"ip:{http.Connection.RemoteIpAddress?.ToString() ?? "unknown"}";
+
+            var pinStatus = accessService.TryVerifyPin(album, request.Pin ?? string.Empty, clientKey);
+            if (pinStatus == PinVerifyStatus.RateLimited)
+                return Results.Json(new { error = "rate_limited", message = "Too many incorrect PIN attempts. Please wait 5 minutes and try again." }, statusCode: StatusCodes.Status429TooManyRequests);
+
+            if (pinStatus == PinVerifyStatus.InvalidPin)
                 return Results.Json(new { error = "invalid_pin", message = "Incorrect 4-digit PIN." }, statusCode: StatusCodes.Status401Unauthorized);
+
+            if (!string.IsNullOrEmpty(userId) && !isMember)
+            {
+                await albumService.EnsureContributorMembershipAsync(album.Id, userId, ct);
+            }
 
             var unlock = accessService.CreateUnlockProof(album.Id);
             return Results.Ok(new { unlock });
-        });
+        }).RequireRateLimiting("pin-unlock")
+          .AddEndpointFilter<SameOriginEndpointFilter>();
     }
 }
