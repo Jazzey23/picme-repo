@@ -11,6 +11,8 @@ let state = {
   lightboxDotnetRef: null,
   lightboxKeyHandler: null,
   cameraStream: null,
+  capturedSelfieBlob: null,
+  capturedSelfieUrl: null,
   queue: [],
   activeCount: 0,
   uploadSeq: 0,
@@ -179,6 +181,7 @@ export function disposeWorkspace() {
   state.unlock = null;
   state.dragCounter = 0;
   stopCamera();
+  clearCapturedSelfie();
   unregisterLightboxKeys();
 }
 
@@ -397,6 +400,32 @@ export function downloadZip(albumId, photoIds, token, unlock) {
   }, 1500);
 }
 
+function waitForVideoDimensions(videoEl, timeoutMs = 2500) {
+  if (!videoEl || (videoEl.videoWidth > 0 && videoEl.videoHeight > 0)) {
+    return Promise.resolve();
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      videoEl.removeEventListener('loadedmetadata', onReady);
+      videoEl.removeEventListener('loadeddata', onReady);
+      resolve();
+    };
+    const onReady = () => {
+      if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+        finish();
+      }
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    videoEl.addEventListener('loadedmetadata', onReady);
+    videoEl.addEventListener('loadeddata', onReady);
+  });
+}
+
 export async function startCamera(videoEl) {
   stopCamera();
   if (!navigator.mediaDevices?.getUserMedia) {
@@ -409,8 +438,11 @@ export async function startCamera(videoEl) {
     });
     state.cameraStream = stream;
     if (videoEl) {
+      videoEl.muted = true;
+      videoEl.playsInline = true;
       videoEl.srcObject = stream;
       await videoEl.play().catch(() => {});
+      await waitForVideoDimensions(videoEl);
     }
     return { ok: true, error: null };
   } catch (err) {
@@ -430,20 +462,60 @@ export function stopCamera(videoEl) {
   }
 }
 
-export async function captureFrameDataUrl(videoEl) {
-  if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return null;
+export function clearCapturedSelfie() {
+  if (state.capturedSelfieUrl) {
+    try {
+      URL.revokeObjectURL(state.capturedSelfieUrl);
+    } catch {
+      // ignore
+    }
+    state.capturedSelfieUrl = null;
+  }
+  state.capturedSelfieBlob = null;
+}
+
+export async function captureSelfieFrame(videoEl) {
+  if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) {
+    return {
+      ok: false,
+      previewUrl: null,
+      error: 'Camera is still warming up. Please wait a second and try again.'
+    };
+  }
+
   const canvas = document.createElement('canvas');
   canvas.width = videoEl.videoWidth;
   canvas.height = videoEl.videoHeight;
   const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return {
+      ok: false,
+      previewUrl: null,
+      error: 'Could not capture photo from camera. Please try again.'
+    };
+  }
+
   ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', 0.92);
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+  if (!blob) {
+    return {
+      ok: false,
+      previewUrl: null,
+      error: 'Could not capture photo from camera. Please try again.'
+    };
+  }
+
+  clearCapturedSelfie();
+  state.capturedSelfieBlob = blob;
+  state.capturedSelfieUrl = URL.createObjectURL(blob);
+  return { ok: true, previewUrl: state.capturedSelfieUrl, error: null };
 }
 
-export async function matchDataUrl(dataUrl, albumId, token, unlock) {
-  const res = await fetch(dataUrl);
-  const blob = await res.blob();
-  return await postSelfieBlob(blob, 'selfie.jpg', albumId, token, unlock);
+export async function matchCapturedSelfie(albumId, token, unlock) {
+  if (!state.capturedSelfieBlob) {
+    return { ok: false, status: 400, error: 'Please capture a selfie photo first.', matches: [] };
+  }
+  return await postSelfieBlob(state.capturedSelfieBlob, 'selfie.jpg', albumId, token, unlock);
 }
 
 export async function matchFile(inputEl, albumId, token, unlock) {

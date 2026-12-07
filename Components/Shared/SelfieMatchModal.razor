@@ -1,4 +1,5 @@
 @inject IJSRuntime JS
+@implements IAsyncDisposable
 
 @if (IsOpen)
 {
@@ -36,30 +37,70 @@
 
             @if (_activeTab == "webcam")
             {
-                <div class="bg-[#181B20] h-[240px] rounded-xl relative overflow-hidden flex items-center justify-center">
-                    @if (!string.IsNullOrEmpty(_capturedDataUrl))
+                <div class="@PreviewContainerClass">
+                    @if (!string.IsNullOrEmpty(_capturedPreviewUrl))
                     {
-                        <img src="@_capturedDataUrl" alt="Captured selfie" class="w-full h-full object-cover" />
+                        <img src="@_capturedPreviewUrl" alt="Captured selfie" class="w-full h-full object-cover scale-x-[-1]" />
+                        @if (_showShutterFlash)
+                        {
+                            <div class="pointer-events-none absolute inset-0 bg-white/85"></div>
+                        }
+                        <div class="absolute top-3 left-3 bg-[#1E8E3E] text-white rounded-full px-3 py-1 flex items-center gap-1.5 text-xs font-medium shadow-float">
+                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                                <path d="M3.5 8.5L6.5 11.5L12.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                            </svg>
+                            <span>Photo Captured</span>
+                        </div>
                         <button type="button"
+                                disabled="@_scanning"
                                 @onclick="RetakeAsync"
-                                class="absolute bottom-3 left-1/2 -translate-x-1/2 bg-black/65 border border-white/35 text-white rounded-full px-4 py-1.5 text-xs font-medium hover:bg-black/80 transition">
-                            Retake
+                                class="absolute bottom-3 left-1/2 -translate-x-1/2 bg-black/70 border border-white/40 text-white rounded-full px-4 py-1.5 text-xs font-medium hover:bg-black/85 disabled:opacity-50 transition">
+                            Retake Photo
                         </button>
                     }
                     else
                     {
                         <video @ref="_videoRef" autoplay playsinline muted class="w-full h-full object-cover scale-x-[-1]"></video>
+                        @if (_cameraLoading)
+                        {
+                            <div class="absolute inset-0 bg-black/55 flex items-center justify-center text-xs font-medium text-white">
+                                Starting camera...
+                            </div>
+                        }
+                        else if (_cameraReady)
+                        {
+                            <div class="absolute top-3 left-3 bg-black/60 text-white rounded-full px-2.5 py-1 flex items-center gap-1.5 text-[11px] font-medium">
+                                <span class="size-2 rounded-full bg-[#EA4335] animate-pulse"></span>
+                                <span>LIVE</span>
+                            </div>
+                        }
                         <div class="pointer-events-none absolute inset-0 flex items-center justify-center pb-5">
                             <div class="w-[136px] h-[168px] rounded-[999px] border-2 border-dashed border-white/60"></div>
                         </div>
                         <button type="button"
+                                disabled="@(_cameraLoading || !_cameraReady || _scanning)"
                                 @onclick="CaptureAsync"
-                                class="absolute bottom-3 left-1/2 -translate-x-1/2 bg-black/65 border border-white/35 text-white rounded-full pl-3.5 pr-4 py-1.5 flex items-center gap-1.5 text-xs font-medium hover:bg-black/80 transition">
+                                class="absolute bottom-3 left-1/2 -translate-x-1/2 bg-black/75 border border-white/45 text-white rounded-full pl-3.5 pr-4 py-1.5 flex items-center gap-1.5 text-xs font-medium hover:bg-black/90 disabled:opacity-50 transition">
                             <img src="/img/figma/f7450.svg" alt="" width="15" height="15" />
                             <span>Capture Selfie</span>
                         </button>
                     }
                 </div>
+
+                @if (!string.IsNullOrEmpty(_capturedPreviewUrl))
+                {
+                    <div class="bg-[#E6F4EA] border border-[#1E8E3E]/25 rounded-xl px-3.5 py-2 flex items-center justify-between gap-2">
+                        <span class="text-xs font-medium text-[#1E8E3E]">
+                            Selfie captured! Ready to scan @PhotoCount @(PhotoCount == 1 ? "photo" : "photos").
+                        </span>
+                        <button type="button"
+                                disabled="@_scanning"
+                                @onclick="RetakeAsync"
+                                class="text-xs font-semibold text-[#1E8E3E] hover:underline disabled:opacity-50 shrink-0">
+                            Retake
+                        </button>
+                    </div>
+                }
             }
             else
             {
@@ -89,10 +130,10 @@
             </p>
 
             <button type="button"
-                    disabled="@_scanning"
+                    disabled="@IsScanDisabled"
                     @onclick="ScanAsync"
                     class="w-full bg-[#1A73E8] hover:bg-[#1557B0] disabled:opacity-60 text-white rounded-full py-3 px-5 text-sm font-medium transition">
-                @(_scanning ? "Scanning faces in RAM..." : $"Scan {PhotoCount} Photos")
+                @ScanButtonLabel
             </button>
         </div>
     </div>
@@ -101,6 +142,7 @@
 @code {
     public sealed record SelfieMatchResult(Guid PhotoId, float Score);
     private sealed record CameraInitResult(bool Ok, string? Error);
+    private sealed record CaptureFrameResult(bool Ok, string? PreviewUrl, string? Error);
     private sealed record MatchResponseDto(bool Ok, int Status, string? Error, List<MatchItemDto>? Matches);
     private sealed record MatchItemDto(Guid PhotoId, float Score);
 
@@ -116,11 +158,14 @@
     private string _activeTab = "webcam";
     private ElementReference _videoRef;
     private ElementReference _fileInputRef;
-    private string? _capturedDataUrl;
+    private string? _capturedPreviewUrl;
     private string? _selectedFileName;
     private string? _error;
     private bool _scanning;
     private bool _cameraStarted;
+    private bool _cameraLoading;
+    private bool _cameraReady;
+    private bool _showShutterFlash;
 
     private string WebcamTabClass => _activeTab == "webcam"
         ? "flex-1 py-2 rounded-full bg-white shadow-float text-sm font-medium text-[#1F1F1F] transition"
@@ -130,17 +175,45 @@
         ? "flex-1 py-2 rounded-full bg-white shadow-float text-sm font-medium text-[#1F1F1F] transition"
         : "flex-1 py-2 rounded-full text-sm font-medium text-[#5F6368] hover:text-[#1F1F1F] transition";
 
+    private string PreviewContainerClass => !string.IsNullOrEmpty(_capturedPreviewUrl)
+        ? "bg-[#181B20] h-[240px] rounded-xl relative overflow-hidden flex items-center justify-center ring-2 ring-[#1E8E3E]"
+        : "bg-[#181B20] h-[240px] rounded-xl relative overflow-hidden flex items-center justify-center";
+
+    private bool IsScanDisabled => _scanning ||
+        (_activeTab == "webcam" && string.IsNullOrEmpty(_capturedPreviewUrl) && (_cameraLoading || !_cameraReady));
+
+    private string ScanButtonLabel
+    {
+        get
+        {
+            if (_scanning) return "Scanning faces in RAM...";
+            if (_activeTab == "webcam")
+            {
+                return !string.IsNullOrEmpty(_capturedPreviewUrl)
+                    ? $"Scan {PhotoCount} Photos with Captured Selfie"
+                    : $"Capture & Scan {PhotoCount} Photos";
+            }
+            return $"Scan {PhotoCount} Photos";
+        }
+    }
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (IsOpen && _activeTab == "webcam" && string.IsNullOrEmpty(_capturedDataUrl) && !_cameraStarted && InteropModule is not null)
+        if (IsOpen && _activeTab == "webcam" && string.IsNullOrEmpty(_capturedPreviewUrl) && !_cameraStarted && InteropModule is not null)
         {
             _cameraStarted = true;
+            _cameraLoading = true;
+            _cameraReady = false;
+            StateHasChanged();
+
             var res = await InteropModule.InvokeAsync<CameraInitResult>("startCamera", _videoRef);
+            _cameraLoading = false;
+            _cameraReady = res.Ok;
             if (!res.Ok)
             {
                 _error = res.Error ?? "Could not start camera. You can switch to the Upload Selfie tab.";
-                StateHasChanged();
             }
+            StateHasChanged();
         }
     }
 
@@ -149,6 +222,7 @@
         _activeTab = "webcam";
         _error = null;
         _cameraStarted = false;
+        _cameraReady = false;
         await Task.CompletedTask;
     }
 
@@ -156,26 +230,41 @@
     {
         _activeTab = "upload";
         _error = null;
+        _capturedPreviewUrl = null;
         await StopCameraAsync();
+        await ClearCapturedSelfieAsync();
     }
 
     private async Task CaptureAsync()
     {
-        if (InteropModule is null) return;
+        if (InteropModule is null || _cameraLoading || !_cameraReady || _scanning) return;
         _error = null;
-        _capturedDataUrl = await InteropModule.InvokeAsync<string?>("captureFrameDataUrl", _videoRef);
-        if (!string.IsNullOrEmpty(_capturedDataUrl))
+        var res = await InteropModule.InvokeAsync<CaptureFrameResult>("captureSelfieFrame", _videoRef);
+        if (!res.Ok || string.IsNullOrEmpty(res.PreviewUrl))
         {
-            await StopCameraAsync();
+            _error = res.Error ?? "Could not capture photo from camera. Please try again.";
+            return;
         }
+
+        _capturedPreviewUrl = res.PreviewUrl;
+        _showShutterFlash = true;
+        await StopCameraAsync();
+        StateHasChanged();
+
+        await Task.Delay(220);
+        _showShutterFlash = false;
+        StateHasChanged();
     }
 
     private async Task RetakeAsync()
     {
-        _capturedDataUrl = null;
+        if (_scanning) return;
+        _capturedPreviewUrl = null;
+        _showShutterFlash = false;
         _error = null;
         _cameraStarted = false;
-        await Task.CompletedTask;
+        _cameraReady = false;
+        await ClearCapturedSelfieAsync();
     }
 
     private async Task OnFileSelectedAsync()
@@ -196,18 +285,21 @@
             MatchResponseDto? res;
             if (_activeTab == "webcam")
             {
-                var dataUrl = _capturedDataUrl;
-                if (string.IsNullOrEmpty(dataUrl))
+                if (string.IsNullOrEmpty(_capturedPreviewUrl))
                 {
-                    dataUrl = await InteropModule.InvokeAsync<string?>("captureFrameDataUrl", _videoRef);
+                    var capture = await InteropModule.InvokeAsync<CaptureFrameResult>("captureSelfieFrame", _videoRef);
+                    if (!capture.Ok || string.IsNullOrEmpty(capture.PreviewUrl))
+                    {
+                        _error = capture.Error ?? "Please capture a selfie frame or switch to Upload Selfie.";
+                        return;
+                    }
+                    _capturedPreviewUrl = capture.PreviewUrl;
+                    await StopCameraAsync();
+                    StateHasChanged();
                 }
-                if (string.IsNullOrEmpty(dataUrl))
-                {
-                    _error = "Please capture a selfie frame or switch to Upload Selfie.";
-                    return;
-                }
+
                 res = await InteropModule.InvokeAsync<MatchResponseDto>(
-                    "matchDataUrl", dataUrl, AlbumId, Token, UnlockProof ?? string.Empty);
+                    "matchCapturedSelfie", AlbumId, Token, UnlockProof ?? string.Empty);
             }
             else
             {
@@ -226,7 +318,8 @@
                 .ToList();
 
             await StopCameraAsync();
-            _capturedDataUrl = null;
+            await ClearCapturedSelfieAsync();
+            _capturedPreviewUrl = null;
             _selectedFileName = null;
             await OnMatchCompleted.InvokeAsync(results);
         }
@@ -239,6 +332,8 @@
     private async Task StopCameraAsync()
     {
         _cameraStarted = false;
+        _cameraLoading = false;
+        _cameraReady = false;
         if (InteropModule is not null)
         {
             try
@@ -252,12 +347,35 @@
         }
     }
 
+    private async Task ClearCapturedSelfieAsync()
+    {
+        if (InteropModule is not null)
+        {
+            try
+            {
+                await InteropModule.InvokeVoidAsync("clearCapturedSelfie");
+            }
+            catch
+            {
+                // ignore
+            }
+        }
+    }
+
     private async Task CloseAsync()
     {
         await StopCameraAsync();
-        _capturedDataUrl = null;
+        await ClearCapturedSelfieAsync();
+        _capturedPreviewUrl = null;
+        _showShutterFlash = false;
         _selectedFileName = null;
         _error = null;
         await OnClose.InvokeAsync();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopCameraAsync();
+        await ClearCapturedSelfieAsync();
     }
 }
